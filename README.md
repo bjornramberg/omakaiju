@@ -1,4 +1,4 @@
-<p align="center"><img width="300" src="omakaiju_logo.png" alt="Omakaiju logotype"/></p>
+<p align="center"><img width="400" src="omakaiju_logo.png" alt="Omakaiju logotype"/></p>
 
 # omakaiju
 
