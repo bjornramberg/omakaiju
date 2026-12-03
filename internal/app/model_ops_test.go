@@ -1280,7 +1280,7 @@ func TestPasteKeepBothPreservesOriginal(t *testing.T) {
 	m = updated.(Model)
 	msgs := runBatch(t, cmd)
 	requireNoOpErrors(t, msgs)
-	m = applyOps(t, m, msgs)
+	applyOps(t, m, msgs)
 
 	if data, err := os.ReadFile(filepath.Join(dst, "alpha.txt")); err != nil || string(data) != existing {
 		t.Errorf("keep both changed the original: %q, %v", data, err)

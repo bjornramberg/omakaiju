@@ -145,8 +145,7 @@ func TestQuitEnterLeavesTheTrashAlone(t *testing.T) {
 	updated, _ := m.Update(key('q'))
 	m = updated.(Model)
 
-	updated, cmd := m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
-	m = updated.(Model)
+	_, cmd := m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
 	assertQuits(t, cmd)
 
 	entries, err := fs.ListTrash()
