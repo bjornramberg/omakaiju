@@ -73,7 +73,7 @@ func (m Menu) Render() string {
 		title := m.Theme.AccentText().
 			Bold(true).
 			Background(lipgloss.Color(m.Theme.BGDark)).
-			Render(TruncateEnd(m.Title, contentW))
+			Render(TruncateEnd(SanitizeName(m.Title), contentW))
 		lines = append(lines, title)
 		lines = append(lines, m.separatorLine(contentW))
 	}
@@ -170,7 +170,7 @@ func (m Menu) contentWidth() int {
 // minContentWidth is driven by the title and the longest non-separator label,
 // with a floor so very short menus still look like panels.
 func (m Menu) minContentWidth() int {
-	w := DisplayWidth(m.Title)
+	w := DisplayWidth(SanitizeName(m.Title))
 	for _, it := range m.Items {
 		if it.Separator {
 			continue

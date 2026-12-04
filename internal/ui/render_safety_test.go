@@ -81,6 +81,17 @@ func TestArchiveNoticeSanitizesErrors(t *testing.T) {
 	assertNoInjection(t, "archive notice", p.ArchiveNotice("/tmp/a.zip", "could not read archive: "+err.Error()))
 }
 
+func TestMenuSanitizesTitle(t *testing.T) {
+	m := Menu{
+		Title: injection,
+		Items: []MenuItem{{Label: "open"}},
+		Theme: config.DefaultTheme(),
+		Width: 60,
+	}
+
+	assertNoInjection(t, "context menu title", m.Render())
+}
+
 func TestFuzzyFinderSanitizesRoot(t *testing.T) {
 	theme := config.DefaultTheme()
 	f := NewFuzzyFinder(100, 30, theme)
