@@ -397,3 +397,76 @@ func TestDebugLogWritesNothingByDefault(t *testing.T) {
 	})
 	cmd()
 }
+
+// The debug log is created private to the user, and a file left world-readable
+// by an older version is tightened the next time it is written.
+func TestDebugLogIsPrivate(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "debug.log")
+	debugLogErrors(log, "copy-step", []error{fmt.Errorf("boom")})
+
+	info, err := os.Stat(log)
+	if err != nil {
+		t.Fatalf("stat the debug log: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Errorf("debug log mode = %o, want 0600", got)
+	}
+
+	if err := os.Chmod(log, 0o644); err != nil {
+		t.Fatalf("loosening the debug log mode: %v", err)
+	}
+	debugLogErrors(log, "copy-step", []error{fmt.Errorf("boom")})
+	info, err = os.Stat(log)
+	if err != nil {
+		t.Fatalf("stat the debug log: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Errorf("debug log mode after an existing file was tightened = %o, want 0600", got)
+	}
+}
+
+// A symlink at the log path must not redirect an append, even if its target
+// already exists and is writable.
+func TestDebugLogRefusesSymlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target.log")
+	log := filepath.Join(dir, "debug.log")
+	const original = "do not append\n"
+	if err := os.WriteFile(target, []byte(original), 0o600); err != nil {
+		t.Fatalf("writing the symlink target: %v", err)
+	}
+	if err := os.Symlink(target, log); err != nil {
+		t.Fatalf("creating the symlink: %v", err)
+	}
+
+	debugLogErrors(log, "copy-step", []error{fmt.Errorf("boom")})
+
+	data, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("reading the symlink target: %v", err)
+	}
+	if string(data) != original {
+		t.Errorf("the symlink target changed to %q, want %q", data, original)
+	}
+}
+
+// A failing command must not be able to grow the log without bound.
+func TestDebugLogStopsAtSizeCap(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "debug.log")
+	if err := os.WriteFile(log, []byte(strings.Repeat("x", debugLogMaxBytes-1)), 0o600); err != nil {
+		t.Fatalf("filling the debug log: %v", err)
+	}
+
+	debugLogErrors(log, "copy-step", []error{fmt.Errorf("boom")})
+
+	info, err := os.Stat(log)
+	if err != nil {
+		t.Fatalf("stat the debug log: %v", err)
+	}
+	if info.Size() > debugLogMaxBytes {
+		t.Errorf("debug log size = %d, want at most %d", info.Size(), debugLogMaxBytes)
+	}
+	if info.Size() != debugLogMaxBytes-1 {
+		t.Errorf("debug log size = %d, want the oversized entry dropped at %d", info.Size(), debugLogMaxBytes-1)
+	}
+}

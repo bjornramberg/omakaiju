@@ -8,6 +8,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -171,6 +172,13 @@ func safeCmd(where string, fn tea.Cmd) tea.Cmd {
 // goroutine, and two failures landing at once must not interleave mid-line.
 var debugLogMu sync.Mutex
 
+// debugLogMaxBytes caps the debug log. A command that keeps failing would
+// otherwise fill the disk, so once an entry would take the file past this
+// size it is dropped. Rotation is deliberately not used: the log is a
+// diagnostic aid, and keeping the first evidence is more useful than keeping
+// the most recent entry of an unbounded stream.
+const debugLogMaxBytes = 1 << 20
+
 // debugLogResult appends a command's failure to the debug log, if one is
 // configured.
 //
@@ -196,6 +204,10 @@ func debugLogResult(where string, msg tea.Msg) {
 // debugLogErrors appends errs to the named log file with a timestamp. All
 // writes are serialised and all errors swallowed: logging must never fail
 // the command it is logging.
+//
+// The file is created private to the user and is never opened through a
+// symlink, so a shared directory cannot redirect the appends or expose the
+// paths in them to other users. It also has a hard size cap.
 func debugLogErrors(path, kind string, errs []error) {
 	defer func() { _ = recover() }()
 	if path == "" || len(errs) == 0 {
@@ -206,14 +218,22 @@ func debugLogErrors(path, kind string, errs []error) {
 	for _, err := range errs {
 		fmt.Fprintf(&b, "  error: %v\n", err)
 	}
+	entry := b.String()
 	debugLogMu.Lock()
 	defer debugLogMu.Unlock()
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return
 	}
 	defer f.Close()
-	_, _ = io.WriteString(f, b.String())
+	// A log created by an older version may still be world-readable. Tighten
+	// it rather than trusting the creation mode of a file that already exists.
+	_ = f.Chmod(0o600)
+	info, err := f.Stat()
+	if err != nil || info.Size()+int64(len(entry)) > debugLogMaxBytes {
+		return
+	}
+	_, _ = io.WriteString(f, entry)
 }
 
 // debugLogWarnings appends metadata warnings to the debug log, if one is
