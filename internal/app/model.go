@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"time"
@@ -56,6 +57,13 @@ type Model struct {
 	// separate from opErr: a pane reload must never erase the outcome of a
 	// file operation, and an operation must not erase a listing error.
 	loadErr error
+	// themeErr reports a theme file the app refused to read (see
+	// config.ErrThemeRefused): what is at the palette path is not a regular
+	// file under the size cap. Unlike loadErr it is not cleared by a listing
+	// or a keypress — the refusal stands until a readable palette replaces
+	// it — because falling back to the default palette in silence is how a
+	// FIFO at the theme path hides forever.
+	themeErr error
 	// opErr reports the last file-operation failure. It survives the pane
 	// reloads an operation triggers and is cleared only when the user acts.
 	opErr error
@@ -286,8 +294,8 @@ func NewModel(cfg config.Config, opts ...Option) Model {
 	// them; OMAKAIJU_NO_ICONS turns them off for a terminal without the font.
 	icons.SetEnabled(!cfg.NoIcons)
 
-	theme, err := config.LoadTheme(cfg.ThemePath)
-	if err != nil {
+	theme, themeErr := config.LoadTheme(cfg.ThemePath)
+	if themeErr != nil {
 		theme = config.DefaultTheme()
 	}
 
@@ -306,6 +314,12 @@ func NewModel(cfg config.Config, opts ...Option) Model {
 		crash:         &crashState{},
 		previewRender: &previewRenderCache{},
 		startedAt:     time.Now(),
+	}
+	if errors.Is(themeErr, config.ErrThemeRefused) {
+		// A missing or unparseable palette falls back quietly, as it always
+		// has; a refused one (a FIFO, a device, an over-cap file) is reported
+		// and stands until a readable palette replaces it.
+		m.themeErr = themeErr
 	}
 
 	// The watcher belongs to the model so it can be closed on quit and so the

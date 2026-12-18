@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -47,6 +48,14 @@ func splashTickCmd() tea.Cmd {
 	}))
 }
 
+// themeSettleWindow is how long the theme wait lingers after the last
+// palette event before reading the file. Editors and the theme engine write
+// in bursts — a switch re-points a symlink and rewrites several files — and
+// reading on the first event of a burst loads a half-written palette, then
+// again on the next event, and again on the next. Waiting for a quiet window
+// collapses a burst into the single reload that matters.
+const themeSettleWindow = 200 * time.Millisecond
+
 // waitThemeCmd blocks until the next palette-relevant fsnotify event and
 // reports it. It is deliberately one-shot: Update re-issues it after handling
 // each message, so the watcher survives every reload instead of stopping after
@@ -60,6 +69,10 @@ func (m Model) waitThemeCmd() tea.Cmd {
 	omarchyPath := m.cfg.OmarchyStateDir
 
 	return safeCmd("theme-watch", func() tea.Msg {
+		// settle is the debounce deadline: nil (a nil channel never fires in
+		// a select) until the first relevant event arms it, and re-armed on
+		// every further event, so the read happens only after a quiet window.
+		var settle <-chan time.Time
 		for {
 			select {
 			case event, ok := <-watcher.Events():
@@ -70,17 +83,26 @@ func (m Model) waitThemeCmd() tea.Cmd {
 					continue
 				}
 				if event.Has(fsnotify.Write) || event.Has(fsnotify.Create) || event.Has(fsnotify.Chmod) {
-					// Editors and the theme engine write in bursts, so let the
-					// write settle before reading.
-					time.Sleep(100 * time.Millisecond)
-					theme, err := config.LoadTheme(path)
-					if err != nil {
-						// A theme switch briefly swaps the symlink; the next
-						// event will carry the final file.
-						continue
-					}
-					return themeReloadedMsg{theme: theme}
+					settle = time.After(themeSettleWindow)
 				}
+
+			case <-settle:
+				settle = nil
+				theme, err := config.LoadTheme(path)
+				if err != nil {
+					if errors.Is(err, config.ErrThemeRefused) {
+						// What is at the theme path is not a palette and will
+						// not become one on the next event: a FIFO, a device,
+						// an over-cap file. Report it rather than waiting
+						// forever beside the old theme in silence.
+						return themeReloadedMsg{err: err}
+					}
+					// A theme switch briefly swaps the symlink, and a writer
+					// may be mid-file; the next event will carry the final
+					// file, so a transient failure keeps waiting.
+					continue
+				}
+				return themeReloadedMsg{theme: theme}
 
 			case err, ok := <-watcher.Errors():
 				if !ok {

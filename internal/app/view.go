@@ -262,6 +262,11 @@ func (m Model) view() tea.View {
 			bottomBar.Error = m.opErr.Error()
 		} else if m.loadErr != nil {
 			bottomBar.Error = m.loadErr.Error()
+		} else if m.themeErr != nil {
+			// A refused palette stands until a readable one replaces it, so
+			// it is shown below the transient errors but above a mere result:
+			// the colours on screen are not the theme the user asked for.
+			bottomBar.Error = m.themeErr.Error()
 		} else if m.opResult != "" {
 			bottomBar.OpResult = m.opResult
 		} else if m.listTruncatedOf(m.activePane) {

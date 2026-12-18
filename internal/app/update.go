@@ -1,8 +1,10 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 
+	"github.com/bjornramberg/omakaiju/internal/config"
 	"github.com/bjornramberg/omakaiju/internal/ui"
 
 	tea "charm.land/bubbletea/v2"
@@ -348,6 +350,14 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// rather than blanking the UI, and stop listening.
 				return m, nil
 			}
+			if errors.Is(msg.err, config.ErrThemeRefused) {
+				// The file at the palette path is not a readable palette
+				// (a FIFO, a device, over the size cap). It stands as the
+				// theme error until a readable palette replaces it, rather
+				// than being cleared by the next listing the way loadErr is.
+				m.themeErr = msg.err
+				return m, m.waitThemeCmd()
+			}
 			// A transient watcher failure — inotify's queue overflow on a
 			// busy state directory is the realistic one — must not end
 			// hot-reload for the rest of the session. Report it and listen
@@ -356,6 +366,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.waitThemeCmd()
 		}
 		m.theme = msg.theme
+		m.themeErr = nil
 		// Colours changed, so the highlighted preview must be rebuilt even
 		// though the file has not. The version is what a load result is
 		// checked against, so moving it on is what drops a result that was
