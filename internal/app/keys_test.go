@@ -42,6 +42,14 @@ func termKey(id string) tea.KeyMsg {
 		return tea.KeyPressMsg(tea.Key{Code: tea.KeyLeft})
 	case "right":
 		return tea.KeyPressMsg(tea.Key{Code: tea.KeyRight})
+	case "pgup":
+		return tea.KeyPressMsg(tea.Key{Code: tea.KeyPgUp, Mod: mod})
+	case "pgdown":
+		return tea.KeyPressMsg(tea.Key{Code: tea.KeyPgDown, Mod: mod})
+	case "home":
+		return tea.KeyPressMsg(tea.Key{Code: tea.KeyHome, Mod: mod})
+	case "end":
+		return tea.KeyPressMsg(tea.Key{Code: tea.KeyEnd, Mod: mod})
 	}
 
 	runes := []rune(base)

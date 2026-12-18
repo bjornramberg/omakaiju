@@ -10,6 +10,11 @@ every build, so it cannot drift away from what the keys actually do.
 | `Enter` | Enter directory, or open file with the desktop handler (`gio open`, `xdg-open` fallback) |
 | `→` | Enter directory only (never opens files) |
 | `Tab` | Toggle active pane |
+| `pgup` | Page up |
+| `pgdown` | Page down |
+| `home` | First entry |
+| `end` | Last entry |
+| `Shift+Home` | Home folder |
 
 ### Jump (Space + letter)
 | Key | Action |
@@ -48,7 +53,7 @@ every build, so it cannot drift away from what the keys actually do.
 
 The shifted key is the whole binding: `Shift+G` opens the goto prompt and the
 unshifted `g` does nothing. In the file view only `q`, `Esc`, `Tab`, `Enter`,
-the arrows and `Space` work without a modifier — every other binding needs the
+the arrows, `pgup`/`pgdown`/`home`/`end` and `Space` work without a modifier — every other binding needs the
 shift. The overlays have their own keys: typing searches in both, and the
 arrows walk both lists. In the fuzzy finder `Ctrl+J`/`Ctrl+K` also move (a
 terminal may send `Ctrl+J` as a newline), and `Enter` jumps to the result and

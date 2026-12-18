@@ -37,6 +37,21 @@ func TestLookup(t *testing.T) {
 	if got := Lookup("space"); got != ActionJump {
 		t.Errorf("Lookup(space) = %d, want ActionJump", got)
 	}
+	if got := Lookup("pgup"); got != ActionPageUp {
+		t.Errorf("Lookup(pgup) = %d, want ActionPageUp", got)
+	}
+	if got := Lookup("pgdown"); got != ActionPageDown {
+		t.Errorf("Lookup(pgdown) = %d, want ActionPageDown", got)
+	}
+	if got := Lookup("home"); got != ActionHome {
+		t.Errorf("Lookup(home) = %d, want ActionHome", got)
+	}
+	if got := Lookup("end"); got != ActionEnd {
+		t.Errorf("Lookup(end) = %d, want ActionEnd", got)
+	}
+	if got := Lookup("shift+home"); got != ActionHomeDir {
+		t.Errorf("Lookup(shift+home) = %d, want ActionHomeDir", got)
+	}
 	if got := Lookup("shift+f"); got != ActionFilter {
 		t.Errorf("Lookup(shift+f) = %d, want ActionFilter", got)
 	}
@@ -61,6 +76,11 @@ func TestKeyRowsMergeAliases(t *testing.T) {
 		"enter directory":              "right",
 		"enter dir / open file":        "enter",
 		"switch pane":                  "tab",
+		"page up":                      "pgup",
+		"page down":                    "pgdown",
+		"first entry":                  "home",
+		"last entry":                   "end",
+		"home folder":                  "shift+home",
 		"jump to file by first letter": "space+key",
 		"copy (yank)":                  "shift+c",
 		"paste into this pane":         "shift+v",

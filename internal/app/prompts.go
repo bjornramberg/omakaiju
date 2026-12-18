@@ -31,7 +31,7 @@ func expandPath(path, base string) string {
 
 func (m Model) handleInputKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch keyID(msg) {
-	case "up", "down", "left", "right":
+	case "up", "down", "left", "right", "pgup", "pgdown", "home", "end":
 		// Movement stays available while the prompt is open; filtering is
 		// unaffected, so the user can walk the narrowed list and carry on
 		// typing.

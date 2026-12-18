@@ -1,6 +1,8 @@
 package app
 
 import (
+	"fmt"
+	"os"
 	"path/filepath"
 	"unicode"
 
@@ -185,8 +187,11 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case nav.ActionSort:
 		return m.cycleSortAction()
-	case nav.ActionUp, nav.ActionDown, nav.ActionLeft, nav.ActionRight:
+	case nav.ActionUp, nav.ActionDown, nav.ActionLeft, nav.ActionRight,
+		nav.ActionPageUp, nav.ActionPageDown, nav.ActionHome, nav.ActionEnd:
 		return m.handleNavAction(action)
+	case nav.ActionHomeDir:
+		return m.gotoHomeDir()
 	case nav.ActionEnter:
 		return m.openCursorEntry()
 	case nav.ActionRefresh:
@@ -280,11 +285,68 @@ func (m Model) handleJump(c rune) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// gotoHomeDir takes the active pane to the user's home folder. It is the
+// shift+home binding: Home alone already means the first entry, so the
+// folder is the shifted form, and the jump is the same beginLoad a goto
+// commits — the pane's path commits only when its listing arrives.
+func (m Model) gotoHomeDir() (tea.Model, tea.Cmd) {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		m.loadErr = fmt.Errorf("home: %w", err)
+		return m, nil
+	}
+	return m, m.beginLoad(m.activePane, home)
+}
+
+// pageCursor moves the cursor a page — the number of rows the pane draws —
+// in dir's direction, clamped to the listing. It is handleNavAction's page
+// step, shared so PgUp/PgDn measure a page the same way however they arrive.
+func (m Model) pageCursor(dir int) (tea.Model, tea.Cmd) {
+	count := m.visibleCount(m.activePane)
+	if count == 0 {
+		return m, m.updatePreview()
+	}
+	cursor := m.rawCursor(m.activePane)
+	if cursor == parentCursor && dir < 0 {
+		// Already on the ".." row above the first entry: a page up has
+		// nowhere further to go, and clamping would drop the cursor onto
+		// the first entry for no reason.
+		return m, m.updatePreview()
+	}
+	page := m.listRows(m.activePane)
+	if page < 1 {
+		page = 1
+	}
+	next := cursor + dir*page
+	if next < 0 {
+		next = 0
+	}
+	if next > count-1 {
+		next = count - 1
+	}
+	m.setCursor(m.activePane, next)
+	return m, m.updatePreview()
+}
+
 // handleNavAction performs a cursor or directory movement. It is shared by
 // normal mode and the filter prompt so the arrows behave identically in both,
 // and the prompt stays open while they are used.
 func (m Model) handleNavAction(action nav.Action) (tea.Model, tea.Cmd) {
 	switch action {
+	case nav.ActionPageUp:
+		return m.pageCursor(-1)
+	case nav.ActionPageDown:
+		return m.pageCursor(1)
+	case nav.ActionHome:
+		if m.visibleCount(m.activePane) > 0 {
+			m.setCursor(m.activePane, 0)
+		}
+		return m, m.updatePreview()
+	case nav.ActionEnd:
+		if count := m.visibleCount(m.activePane); count > 0 {
+			m.setCursor(m.activePane, count-1)
+		}
+		return m, m.updatePreview()
 	case nav.ActionUp:
 		cursor := m.rawCursor(m.activePane)
 		switch {

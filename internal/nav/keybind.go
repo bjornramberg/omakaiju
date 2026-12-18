@@ -29,6 +29,11 @@ const (
 	ActionRename
 	ActionJump
 	ActionOpenTrash
+	ActionPageUp
+	ActionPageDown
+	ActionHome
+	ActionEnd
+	ActionHomeDir
 )
 
 // Section groups actions for the key-list overlay.
@@ -65,6 +70,11 @@ var Keybinds = []Keybind{
 	{"right", ActionRight, "enter directory", SectionNavigation},
 	{"enter", ActionEnter, "enter dir / open file", SectionNavigation},
 	{"tab", ActionTab, "switch pane", SectionNavigation},
+	{"pgup", ActionPageUp, "page up", SectionNavigation},
+	{"pgdown", ActionPageDown, "page down", SectionNavigation},
+	{"home", ActionHome, "first entry", SectionNavigation},
+	{"end", ActionEnd, "last entry", SectionNavigation},
+	{"shift+home", ActionHomeDir, "home folder", SectionNavigation},
 
 	// Jump (Space + letter)
 	{"space", ActionJump, "jump to file by first letter", SectionJump},
