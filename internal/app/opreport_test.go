@@ -939,7 +939,7 @@ func TestTrashBeforeMoveSaysFileDidNotMove(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 
 	m = stageDelete(t, m, "alpha.txt")
-	if err := os.Remove(m.deleteTarget); err != nil {
+	if err := os.Remove(m.deleteTargets[0].Path); err != nil {
 		t.Fatal(err)
 	}
 

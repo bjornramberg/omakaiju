@@ -71,15 +71,15 @@ type Model struct {
 	clipboard     Clipboard
 	clipboardOn   bool
 	confirmDelete bool
-	deleteTarget  string
-	// deleteIsDir records whether the delete target is a directory, so the
+	// deleteTargets are the entries the delete prompt will act on: the entry
+	// under the cursor, or every marked entry in the listing when the cursor
+	// entry is one of the marked. The entries carry their own IsDir, so the
 	// permanent-delete question can say what the operation will remove.
-	deleteIsDir bool
+	deleteTargets []fs.Entry
 	// confirmPermanentDelete is the second delete step. The first key opens
 	// it, and only a further confirmation deletes anything permanently.
 	confirmPermanentDelete bool
-	permanentTarget        string
-	permanentIsDir         bool
+	permanentTargets       []fs.Entry
 	// confirmPaste holds a paste at the point where a destination name is
 	// already taken, so the user chooses overwrite, skip, or keep both.
 	confirmPaste bool

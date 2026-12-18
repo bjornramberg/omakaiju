@@ -237,16 +237,29 @@ func (m Model) view() tea.View {
 			bottomBar.ConfirmQuestion = "Empty the trash before quitting?"
 			bottomBar.ConfirmOptions = "(y)es / (n)o"
 		} else if m.confirmPermanentDelete {
-			name := filepath.Base(m.permanentTarget)
-			if m.permanentIsDir {
-				bottomBar.ConfirmQuestion = "Permanently delete " + name + " (folder)?"
-				bottomBar.ConfirmOptions = "everything in it — (y)es / (n)o"
+			if len(m.permanentTargets) == 1 {
+				name := filepath.Base(m.permanentTargets[0].Path)
+				if m.permanentTargets[0].IsDir {
+					bottomBar.ConfirmQuestion = "Permanently delete " + name + " (folder)?"
+					bottomBar.ConfirmOptions = "everything in it — (y)es / (n)o"
+				} else {
+					bottomBar.ConfirmQuestion = "Permanently delete " + name + "?"
+					bottomBar.ConfirmOptions = "(y)es / (n)o"
+				}
 			} else {
-				bottomBar.ConfirmQuestion = "Permanently delete " + name + "?"
-				bottomBar.ConfirmOptions = "(y)es / (n)o"
+				bottomBar.ConfirmQuestion = fmt.Sprintf("Permanently delete %d marked entries?", len(m.permanentTargets))
+				if anyDir(m.permanentTargets) {
+					bottomBar.ConfirmOptions = "everything in them — (y)es / (n)o"
+				} else {
+					bottomBar.ConfirmOptions = "(y)es / (n)o"
+				}
 			}
 		} else if m.confirmDelete {
-			bottomBar.ConfirmQuestion = "Delete " + filepath.Base(m.deleteTarget) + "?"
+			if len(m.deleteTargets) == 1 {
+				bottomBar.ConfirmQuestion = "Delete " + filepath.Base(m.deleteTargets[0].Path) + "?"
+			} else {
+				bottomBar.ConfirmQuestion = fmt.Sprintf("Delete %d marked entries?", len(m.deleteTargets))
+			}
 			bottomBar.ConfirmOptions = "(t)rash / (p)ermanently / (n)o"
 		} else if m.confirmPaste {
 			bottomBar.ConfirmQuestion = pasteConflictQuestion(m.pastePlan)

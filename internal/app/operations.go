@@ -264,9 +264,76 @@ func (m Model) handleDelete() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.confirmDelete = true
-	m.deleteTarget = files[cursor].Path
-	m.deleteIsDir = files[cursor].IsDir
+	m.deleteTargets = m.deleteTargetsFor(files[cursor])
 	return m, nil
+}
+
+// deleteTargetsFor resolves what a delete acts on. An unmarked cursor entry
+// is deleted alone, however much else is marked: the marks were made for a
+// move, and deleting entries the cursor is not on in silence would remove
+// things the prompt never named as the target. A marked cursor entry stands
+// for the whole marked set in this pane's listing — the entries the status
+// row counts — so marking several and pressing delete removes them all, as
+// marking several and pasting moves them all.
+func (m Model) deleteTargetsFor(cursor fs.Entry) []fs.Entry {
+	if _, marked := m.marked[cursor.Path]; !marked {
+		return []fs.Entry{cursor}
+	}
+	var targets []fs.Entry
+	for _, f := range m.visibleFiles(m.activePane) {
+		if _, ok := m.marked[f.Path]; ok {
+			targets = append(targets, f)
+		}
+	}
+	return targets
+}
+
+// takeDeleteTargets consumes the marked entries among targets: it returns
+// the snapshot a failed entry is restored from (see restoreSelection) and
+// clears those entries from the marked set, so a deleted entry does not stay
+// marked as a ghost the next delete would aim at. The set is copied before
+// entries are removed from it, for the same crash-recovery reason
+// restoreMarks copies before extending.
+func (m *Model) takeDeleteTargets(targets []fs.Entry) map[string]fs.Entry {
+	var marks map[string]fs.Entry
+	for _, e := range targets {
+		if entry, ok := m.marked[e.Path]; ok {
+			if marks == nil {
+				marks = make(map[string]fs.Entry, len(targets))
+			}
+			marks[e.Path] = entry
+		}
+	}
+	if marks == nil {
+		return nil
+	}
+	next := cloneMarked(m.marked)
+	for path := range marks {
+		delete(next, path)
+	}
+	m.marked = next
+	return marks
+}
+
+// anyDir reports whether any entry is a directory, so a permanent-delete
+// question about several entries can say everything in them goes.
+func anyDir(entries []fs.Entry) bool {
+	for _, e := range entries {
+		if e.IsDir {
+			return true
+		}
+	}
+	return false
+}
+
+// deleteProgress is the in-flight notice for a delete dispatch: the entry's
+// name for one, the marked count for several, so the notice names what is
+// being acted on either way.
+func deleteProgress(verb string, targets []fs.Entry) string {
+	if len(targets) == 1 {
+		return verb + " " + filepath.Base(targets[0].Path) + "..."
+	}
+	return fmt.Sprintf("%s %d marked entries...", verb, len(targets))
 }
 
 // openCursorEntry opens what the active pane's cursor is on: the ".." row goes
@@ -346,26 +413,23 @@ func (m Model) handleConfirmDelete(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// them: a key pressed to dismiss an unread question must not delete.
 	case "t", "T", "y", "Y":
 		m.confirmDelete = false
-		target := m.deleteTarget
-		m.deleteTarget = ""
-		m.deleteIsDir = false
-		m.opResult = "trashing " + filepath.Base(target) + "..."
-		return m, trashCmd(target)
+		targets := m.deleteTargets
+		m.deleteTargets = nil
+		marks := m.takeDeleteTargets(targets)
+		m.opResult = deleteProgress("trashing", targets)
+		return m, trashCmd(targets, marks)
 	case "p", "P", "f", "F", "d", "D":
 		// Permanent deletion is never one keypress. This opens the question
 		// that says exactly what will go; the next answer decides.
 		m.confirmDelete = false
 		m.confirmPermanentDelete = true
-		m.permanentTarget = m.deleteTarget
-		m.permanentIsDir = m.deleteIsDir
-		m.deleteTarget = ""
-		m.deleteIsDir = false
+		m.permanentTargets = m.deleteTargets
+		m.deleteTargets = nil
 		m.opResult = ""
 		return m, nil
 	case "n", "N", "esc", "enter":
 		m.confirmDelete = false
-		m.deleteTarget = ""
-		m.deleteIsDir = false
+		m.deleteTargets = nil
 		m.opResult = "cancelled"
 		return m, nil
 	}
@@ -379,15 +443,14 @@ func (m Model) handleConfirmPermanentDelete(msg tea.KeyMsg) (tea.Model, tea.Cmd)
 	switch keyID(msg) {
 	case "y", "Y", "p", "P", "f", "F", "d", "D":
 		m.confirmPermanentDelete = false
-		target := m.permanentTarget
-		m.permanentTarget = ""
-		m.permanentIsDir = false
-		m.opResult = "deleting " + filepath.Base(target) + "..."
-		return m, deleteCmd(target)
+		targets := m.permanentTargets
+		m.permanentTargets = nil
+		marks := m.takeDeleteTargets(targets)
+		m.opResult = deleteProgress("deleting", targets)
+		return m, deleteCmd(targets, marks)
 	case "n", "N", "esc", "enter":
 		m.confirmPermanentDelete = false
-		m.permanentTarget = ""
-		m.permanentIsDir = false
+		m.permanentTargets = nil
 		m.opResult = "cancelled"
 		return m, nil
 	}

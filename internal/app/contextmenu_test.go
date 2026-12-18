@@ -534,8 +534,8 @@ func TestContextMenuActionsDoWhatTheySay(t *testing.T) {
 				if !m.confirmDelete {
 					t.Fatal("delete did not open the confirmation")
 				}
-				if want := m.visibleFiles(0)[2].Path; m.deleteTarget != want {
-					t.Errorf("delete target = %q, want %q", m.deleteTarget, want)
+				if want := m.visibleFiles(0)[2].Path; len(m.deleteTargets) != 1 || m.deleteTargets[0].Path != want {
+					t.Errorf("delete targets = %v, want [%q]", m.deleteTargets, want)
 				}
 			},
 		},
