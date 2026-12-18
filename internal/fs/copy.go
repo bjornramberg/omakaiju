@@ -892,6 +892,37 @@ func (c *Copier) finishCurrent() error {
 		return err
 	}
 
+	// The scratch file was created with the default mode, so the exact bits
+	// are set here — the permission bits and the setuid, setgid and sticky
+	// bits the source carried. A copy that loses a bit is not the file the
+	// user asked for. The mode and times go on through the open descriptor:
+	// a path-based chmod/chtimes after close would land on whatever the
+	// scratch path names then, which a racing local writer can swap for a
+	// symlink to redirect them onto its target. Through the descriptor they
+	// land on the inode the copy wrote, or nowhere the swap can reach.
+	//
+	// The times go on the scratch file too, before the rename. A copy that
+	// kept the moment it was made instead of the source's time would look
+	// newer than the file it came from, which is what many tools compare.
+	if err := setCopyMode(tmp, c.jobMode); err != nil {
+		// A filesystem that cannot take metadata at all — FAT, exFAT,
+		// many SMB shares — refuses the mode while holding the bytes
+		// exactly. Failing the whole transfer over that would make
+		// copying to such a filesystem impossible, so the miss is warned
+		// about and the copy carries on. Anything else still fails with
+		// the destination untouched.
+		if !dropMeta(&c.metaWarnings, final, "mode", err) {
+			tmp.Close()
+			return fail(fmt.Errorf("copy: cannot set mode %v on %s: %w", c.jobMode, final, err))
+		}
+	}
+	if err := setCopyTimes(tmp, c.jobTimes); err != nil {
+		if !dropMeta(&c.metaWarnings, final, "times", err) {
+			tmp.Close()
+			return fail(fmt.Errorf("copy: cannot set times on %s: %w", final, err))
+		}
+	}
+
 	// The bytes have to be on the disk before the name points at them.
 	// Without this, a crash — or a server that drops the connection on a
 	// share — can leave the destination naming a file with no content.
@@ -902,6 +933,7 @@ func (c *Copier) finishCurrent() error {
 	if err := tmp.Close(); err != nil {
 		return fail(err)
 	}
+
 	// An abort may have landed while the last chunk was being written. The
 	// scratch file goes and the copy is abandoned, which is what the user
 	// asked for.
@@ -924,31 +956,6 @@ func (c *Copier) finishCurrent() error {
 	}
 	if written.Size() != c.fileDone {
 		return fail(fmt.Errorf("copy: %s is incomplete (%d of %d bytes)", c.currentName(), written.Size(), c.fileDone))
-	}
-
-	// The scratch file was created with the default mode, so the exact bits
-	// are set here — the permission bits and the setuid, setgid and sticky
-	// bits the source carried. A copy that loses a bit is not the file the
-	// user asked for.
-	//
-	// The times go on the scratch file too, before the rename. A copy that
-	// kept the moment it was made instead of the source's time would look
-	// newer than the file it came from, which is what many tools compare.
-	if err := setCopyMode(name, c.jobMode); err != nil {
-		// A filesystem that cannot take metadata at all — FAT, exFAT,
-		// many SMB shares — refuses the mode while holding the bytes
-		// exactly. Failing the whole transfer over that would make
-		// copying to such a filesystem impossible, so the miss is warned
-		// about and the copy carries on. Anything else still fails with
-		// the destination untouched.
-		if !dropMeta(&c.metaWarnings, final, "mode", err) {
-			return fail(fmt.Errorf("copy: cannot set mode %v on %s: %w", c.jobMode, final, err))
-		}
-	}
-	if err := setCopyTimes(name, c.jobTimes); err != nil {
-		if !dropMeta(&c.metaWarnings, final, "times", err) {
-			return fail(fmt.Errorf("copy: cannot set times on %s: %w", final, err))
-		}
 	}
 
 	// A move never replaces a destination that is already there. Planning
@@ -1145,14 +1152,14 @@ func (c *Copier) complete() (bool, error) {
 func (c *Copier) finishDirs() error {
 	for i := len(c.createdMeta) - 1; i >= 0; i-- {
 		dir := c.createdMeta[i]
-		if err := setCopyMode(dir.path, dir.mode); err != nil {
+		if err := setDirMode(dir.path, dir.mode); err != nil {
 			if !dropMeta(&c.metaWarnings, dir.path, "mode", err) {
 				err = fmt.Errorf("copy: %s: cannot set the directory's mode: %w", dir.path, err)
 				c.recordFailure(dir.path, err)
 				return err
 			}
 		}
-		if err := setCopyTimes(dir.path, dir.times); err != nil {
+		if err := setDirTimes(dir.path, dir.times); err != nil {
 			if !dropMeta(&c.metaWarnings, dir.path, "times", err) {
 				err = fmt.Errorf("copy: %s: cannot set the directory's times: %w", dir.path, err)
 				c.recordFailure(dir.path, err)
@@ -1413,7 +1420,7 @@ func mkdirAllTracked(dir string, mode os.FileMode, created *[]string, warn *[]Me
 		}
 		// The umask has already been applied to the create. Set the mode
 		// explicitly so the copy's directory keeps the bits it was given.
-		if err := setCopyMode(missing[i], mode); err != nil {
+		if err := setDirMode(missing[i], mode); err != nil {
 			if !dropMeta(warn, missing[i], "mode", err) {
 				return false, fmt.Errorf("copy: cannot set mode %v on %s: %w", mode, missing[i], err)
 			}

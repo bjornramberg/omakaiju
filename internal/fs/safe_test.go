@@ -7,7 +7,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 )
 
 // assertNoScratchFiles fails when a copy left a scratch file behind.
@@ -106,10 +105,10 @@ func TestCopyWithoutCollectorStillFailsOnRefusedMetadata(t *testing.T) {
 // without metadata support fails them.
 func refuseMetadata(t *testing.T) {
 	t.Helper()
-	realChmod, realChtimes := chmodFn, chtimesFn
-	chmodFn = func(string, os.FileMode) error { return syscall.EPERM }
-	chtimesFn = func(string, time.Time, time.Time) error { return syscall.EPERM }
-	t.Cleanup(func() { chmodFn, chtimesFn = realChmod, realChtimes })
+	realChmod, realFutimens := chmodFdFn, futimensFdFn
+	chmodFdFn = func(*os.File, os.FileMode) error { return syscall.EPERM }
+	futimensFdFn = func(*os.File, copyTimes) error { return syscall.EPERM }
+	t.Cleanup(func() { chmodFdFn, futimensFdFn = realChmod, realFutimens })
 }
 
 // The steppable copier degrades the same way: a large copy onto a share

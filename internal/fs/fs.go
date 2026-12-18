@@ -328,13 +328,13 @@ func copyDirAtomic(src, dst string, visited []os.FileInfo, depth int, info os.Fi
 	// source's exact mode — setuid, setgid and sticky bits included — and
 	// the source's times. MkdirTemp was private and writable, which is what
 	// let the contents be written into it.
-	if err := setCopyMode(tmp, info.Mode()); err != nil {
+	if err := setDirMode(tmp, info.Mode()); err != nil {
 		if !dropMeta(warn, dst, "mode", err) {
 			os.RemoveAll(tmp)
 			return fmt.Errorf("copy: cannot set mode %v on %s: %w", info.Mode(), dst, err)
 		}
 	}
-	if err := setCopyTimes(tmp, timesOf(info)); err != nil {
+	if err := setDirTimes(tmp, timesOf(info)); err != nil {
 		if !dropMeta(warn, dst, "times", err) {
 			os.RemoveAll(tmp)
 			return fmt.Errorf("copy: cannot set times on %s: %w", dst, err)
