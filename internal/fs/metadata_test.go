@@ -262,14 +262,14 @@ func TestFailedFileModeLeavesDestinationUntouched(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	realChmod := chmodFn
-	chmodFn = func(path string, mode os.FileMode) error {
-		if strings.HasPrefix(filepath.Base(path), tempPrefix) {
+	realChmod := chmodFdFn
+	chmodFdFn = func(f *os.File, mode os.FileMode) error {
+		if strings.HasPrefix(filepath.Base(f.Name()), tempPrefix) {
 			return errors.New("chmod refused for the test")
 		}
-		return realChmod(path, mode)
+		return realChmod(f, mode)
 	}
-	defer func() { chmodFn = realChmod }()
+	defer func() { chmodFdFn = realChmod }()
 
 	c, err := NewCopier([]string{src}, dstDir)
 	if err != nil {

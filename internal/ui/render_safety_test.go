@@ -61,6 +61,49 @@ func TestBottomBarSanitizesErrorAndOpResult(t *testing.T) {
 	assertNoInjection(t, "bottom bar op result", bar.Render())
 }
 
+// The text prompts show their buffer in the bar, and one of those buffers —
+// rename's — is pre-filled with a filename the user did not choose. The
+// buffer is filesystem data; its escape bytes must not reach the terminal
+// from the prompt any more than from a listing. Every prompt mode draws its
+// buffer through the same tail, so each is checked here.
+func TestBottomBarSanitizesPromptInputs(t *testing.T) {
+	theme := config.DefaultTheme()
+
+	for _, mode := range []string{"rename", "goto", "filter", "new file"} {
+		bar := NewBottomBar(80, theme)
+		bar.Prompt = mode
+		bar.PromptInput = injection
+		assertNoInjection(t, "bottom bar "+mode+" prompt", bar.Render())
+	}
+
+	bar := NewBottomBar(80, theme)
+	bar.Input = injection
+	assertNoInjection(t, "bottom bar input", bar.Render())
+
+	bar = NewBottomBar(80, theme)
+	bar.FuzzyActive = true
+	bar.FuzzyInput = injection
+	assertNoInjection(t, "bottom bar fuzzy input", bar.Render())
+}
+
+// The top bar's hostname is system data and its filter cell quotes typed
+// text; neither may carry escape bytes to the terminal past the sanitiser
+// the path beside them already goes through.
+func TestTopBarSanitizesHostAndFilter(t *testing.T) {
+	theme := config.DefaultTheme()
+
+	bar := NewTopBar(120, theme)
+	bar.Path = "/tmp"
+	bar.Host = injection
+	assertNoInjection(t, "top bar hostname", bar.Render())
+
+	bar = NewTopBar(120, theme)
+	bar.Path = "/tmp"
+	bar.Host = "myhost"
+	bar.Filter = injection
+	assertNoInjection(t, "top bar filter", bar.Render())
+}
+
 func TestPreviewErrorSanitizesOperatingSystemErrors(t *testing.T) {
 	theme := config.DefaultTheme()
 	p := NewPreview(80, 16, theme).SetPath("/tmp/file")

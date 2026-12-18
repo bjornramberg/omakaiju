@@ -125,6 +125,30 @@ func copyFileAtomic(src, dst string, info os.FileInfo, warn *[]MetaWarning) erro
 		return err
 	}
 
+	// The scratch file was created with the default mode, so the exact bits
+	// are set here — the permission bits and the setuid, setgid and sticky
+	// bits. A copied script that loses its executable bit, or a copied
+	// helper that loses its setuid bit, is a surprise the user would not
+	// expect from a file manager. They go on through the open descriptor, as
+	// do the times: a path-based chmod/chtimes after close would land on
+	// whatever the scratch name points at then, and a racing local writer
+	// who swaps in a symlink gets mode and times applied to its target.
+	// Through the descriptor they land on the inode the copy wrote, or
+	// nowhere the swap can redirect them.
+	if err := setCopyMode(tmp, info.Mode()); err != nil {
+		if !dropMeta(warn, dst, "mode", err) {
+			return fmt.Errorf("copy: cannot set mode %v on %s: %w", info.Mode(), dst, err)
+		}
+	}
+	// The times go on the scratch file before the rename, so a failure here
+	// leaves the destination untouched and the copy carries the source's
+	// modification and access times rather than the moment it was made.
+	if err := setCopyTimes(tmp, timesOf(info)); err != nil {
+		if !dropMeta(warn, dst, "times", err) {
+			return fmt.Errorf("copy: cannot set times on %s: %w", dst, err)
+		}
+	}
+
 	// The bytes have to be on the disk before the name points at them.
 	// Without this, a crash — or a server that drops the connection on a
 	// share — can leave the destination naming a file with no content.
@@ -140,25 +164,6 @@ func copyFileAtomic(src, dst string, info os.FileInfo, warn *[]MetaWarning) erro
 	// short is not, and that is exactly the case that empties a file.
 	if written < srcInfo.Size() {
 		return fmt.Errorf("copy: %s is incomplete (%d of %d bytes)", src, written, srcInfo.Size())
-	}
-
-	// The scratch file was created with the default mode, so the exact bits
-	// are set here — the permission bits and the setuid, setgid and sticky
-	// bits. A copied script that loses its executable bit, or a copied
-	// helper that loses its setuid bit, is a surprise the user would not
-	// expect from a file manager.
-	if err := setCopyMode(tmpName, info.Mode()); err != nil {
-		if !dropMeta(warn, dst, "mode", err) {
-			return fmt.Errorf("copy: cannot set mode %v on %s: %w", info.Mode(), dst, err)
-		}
-	}
-	// The times go on the scratch file before the rename, so a failure here
-	// leaves the destination untouched and the copy carries the source's
-	// modification and access times rather than the moment it was made.
-	if err := setCopyTimes(tmpName, timesOf(info)); err != nil {
-		if !dropMeta(warn, dst, "times", err) {
-			return fmt.Errorf("copy: cannot set times on %s: %w", dst, err)
-		}
 	}
 
 	backup, err := replaceDestination(tmpName, dst)
@@ -437,7 +442,7 @@ func copyTree(src, dst string, warn *[]MetaWarning) error {
 	if created {
 		// MkdirAll's mode is masked by the umask, so the writable mode has
 		// to be set explicitly before anything is written into it.
-		if err := setCopyMode(dst, info.Mode()|0o700); err != nil {
+		if err := setDirMode(dst, info.Mode()|0o700); err != nil {
 			if !dropMeta(warn, dst, "mode", err) {
 				return fmt.Errorf("copy: cannot set mode %v on %s: %w", info.Mode()|0o700, dst, err)
 			}
@@ -478,12 +483,12 @@ func copyTree(src, dst string, warn *[]MetaWarning) error {
 		// mode or a time to.
 		return nil
 	}
-	if err := setCopyMode(dst, info.Mode()); err != nil {
+	if err := setDirMode(dst, info.Mode()); err != nil {
 		if !dropMeta(warn, dst, "mode", err) {
 			return fmt.Errorf("copy: cannot set mode %v on %s: %w", info.Mode(), dst, err)
 		}
 	}
-	if err := setCopyTimes(dst, timesOf(info)); err != nil {
+	if err := setDirTimes(dst, timesOf(info)); err != nil {
 		if !dropMeta(warn, dst, "times", err) {
 			return fmt.Errorf("copy: cannot set times on %s: %w", dst, err)
 		}

@@ -5,6 +5,7 @@ import (
 	"os"
 	"syscall"
 	"time"
+	"unsafe"
 )
 
 // MetaWarning reports metadata a copy could not carry.
@@ -93,40 +94,99 @@ func timesOf(info os.FileInfo) copyTimes {
 	return times
 }
 
-// setCopyTimes applies a source's times to path.
+// setCopyTimes applies a source's times to an open file.
 //
-// The times go on the scratch entry before the final rename, which is what
-// makes them safe to carry: a failure leaves the destination exactly as it
-// was. A copy that silently dropped the source's time would look newer than
-// the file it came from.
-func setCopyTimes(path string, times copyTimes) error {
-	return chtimesFn(path, times.atime, times.mtime)
+// The times go on through the file descriptor, before the final rename, which
+// is what makes them safe to carry: they land on the inode the copy wrote, not
+// on whatever the scratch path names by the time they are applied. A copy
+// that silently dropped the source's time would look newer than the file it
+// came from.
+func setCopyTimes(f *os.File, times copyTimes) error {
+	return futimensFdFn(f, times)
 }
 
-// chtimesFn applies access and modification times.
+// futimensFdFn applies access and modification times to an open file.
 //
 // It is a variable so a test can make the times change fail deterministically
-// on a filesystem that would otherwise accept it, mirroring chmodFn.
-var chtimesFn = os.Chtimes
+// on a filesystem that would otherwise accept it, mirroring chmodFdFn.
+var futimensFdFn = func(f *os.File, times copyTimes) error {
+	return futimens(f, times)
+}
 
-// chmodFn applies the mode of a copy's entries.
+// futimens sets f's access and modification times through its descriptor
+// (utimensat with a null path), preserving nanosecond precision the way
+// os.Chtimes does for a pathname.
+func futimens(f *os.File, times copyTimes) error {
+	ts := [2]syscall.Timespec{
+		syscall.NsecToTimespec(times.atime.UnixNano()),
+		syscall.NsecToTimespec(times.mtime.UnixNano()),
+	}
+	_, _, errno := syscall.Syscall6(syscall.SYS_UTIMENSAT, f.Fd(), 0, uintptr(unsafe.Pointer(&ts[0])), 0, 0, 0)
+	if errno != 0 {
+		return errno
+	}
+	return nil
+}
+
+// chmodFdFn applies the mode of a copy's entries through an open file.
 //
 // It is a variable so a test can make the mode change fail deterministically
 // after the scratch file is whole. A local filesystem will not refuse a chmod
 // on a file the process owns, and the failure path is exactly the one that has
 // to leave the destination alone.
-var chmodFn = os.Chmod
+var chmodFdFn = func(f *os.File, mode os.FileMode) error {
+	return f.Chmod(mode)
+}
 
-// setCopyMode applies a source entry's exact mode to path.
+// setCopyMode applies a source entry's exact mode to an open file.
 //
-// The whole mode is passed, not just the low permission bits: os.Chmod carries
-// the setuid, setgid and sticky bits on Unix, and those are part of how a file
-// behaves. A copied helper that loses its setuid bit, or a copied directory
-// that loses its sticky bit, is not the entry the user asked for.
+// The change goes through the file descriptor, never the path: a path-based
+// chmod after close would land on whatever inode the name points at then,
+// which a racing local writer can swap for a symlink (see the directory
+// variant below). The whole mode is passed, not just the low permission bits:
+// f.Chmod carries the setuid, setgid and sticky bits on Unix, and those are
+// part of how a file behaves. A copied helper that loses its setuid bit, or a
+// copied directory that loses its sticky bit, is not the entry the user asked
+// for.
 //
 // Ownership and ACLs are not carried: they cannot be set without privileges.
 // Extended attributes and sparseness are not carried either: they are outside
 // what a stream copy does, and a sparse file arrives with all its blocks.
-func setCopyMode(path string, mode os.FileMode) error {
-	return chmodFn(path, mode)
+func setCopyMode(f *os.File, mode os.FileMode) error {
+	return chmodFdFn(f, mode)
+}
+
+// openDirNoFollow opens path without following a symlink at its final
+// component. It is how a directory the copy just made is opened to receive
+// its mode and times: if a racing writer swapped the directory's name for a
+// link, the open refuses (ELOOP) instead of handing back a descriptor to the
+// link's target for the metadata to land on.
+func openDirNoFollow(path string) (*os.File, error) {
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), path), nil
+}
+
+// setDirMode applies mode to the directory at path, through a descriptor
+// opened without following a final symlink (see openDirNoFollow).
+func setDirMode(path string, mode os.FileMode) error {
+	f, err := openDirNoFollow(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return setCopyMode(f, mode)
+}
+
+// setDirTimes applies times to the directory at path, through a descriptor
+// opened without following a final symlink (see openDirNoFollow).
+func setDirTimes(path string, times copyTimes) error {
+	f, err := openDirNoFollow(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return setCopyTimes(f, times)
 }
