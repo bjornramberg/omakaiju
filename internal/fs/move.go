@@ -132,10 +132,12 @@ func NewMover(srcs []string, dstDir string) (*Copier, error) {
 		}
 
 		// A move never replaces a destination that is already there. The
-		// same-filesystem path checks this immediately before its rename;
-		// the copy path has to check it here, before anything is queued, so
-		// the entry is refused as a whole and its source stays put. Lstat
-		// is used so a symlink counts as existing and is not followed.
+		// same-filesystem path refuses it atomically in the rename itself
+		// (renameNoReplace); the copy path has to check it here, before
+		// anything is queued, so the entry is refused as a whole and its
+		// source stays put — and its commits are no-replace too, so a name
+		// taken after this check still refuses at commit time. Lstat is
+		// used so a symlink counts as existing and is not followed.
 		if err := refuseExistingDestination(p.dst); err != nil {
 			c.failures = append(c.failures, MoveFailure{Name: p.name, Path: p.src, Err: err})
 			continue

@@ -109,6 +109,11 @@ type Copier struct {
 	// the commit can re-check it for symlink components below the root
 	// (see refuseSymlinkComponents).
 	jobRoot string
+	// jobFresh/linkFresh carry copyJob.fresh for the entry being written or
+	// staged, so its commit can refuse a destination that appeared since
+	// planning instead of replacing it.
+	jobFresh  bool
+	linkFresh bool
 
 	// move makes the copier remove each source once its copy has landed.
 	// It is set for a move across filesystems, where a rename is not
@@ -183,7 +188,14 @@ type copyJob struct {
 	// destination itself for a top-level entry, the tree root for a nested
 	// one. Symlink components are refused at and below it.
 	root string
-	size int64
+	// fresh records that dst did not exist when the job was planned. A
+	// fresh copy commits without replacing: a destination that appears
+	// between planning and the commit fails this job instead of being
+	// silently overwritten — the paste no-conflict race. A destination
+	// that existed at planning keeps the replace semantics the user
+	// consented to (overwrite answers, drag copies onto existing files).
+	fresh bool
+	size  int64
 	// mode carries the source's full mode, so the copy can keep it
 	// exactly, setuid, setgid and sticky bits included.
 	mode os.FileMode
@@ -359,10 +371,15 @@ func (c *Copier) add(src, dstDir string) error {
 	}
 
 	// A destination that is itself a symlink would write the copy through
-	// the link. Refused here at planning, and again when the entry runs.
+	// the link. Refused here at planning — as this entry's recorded failure,
+	// like the other per-entry refusals below, not as a whole-batch abort —
+	// and again when the entry runs.
 	if err := refuseSymlinkComponents(dst, dst); err != nil {
-		return err
+		c.recordFailure(src, err)
+		return nil
 	}
+	_, dstStatErr := os.Lstat(dst)
+	dstFresh := os.IsNotExist(dstStatErr)
 
 	if info.Mode()&os.ModeSymlink != 0 {
 		target, err := os.Readlink(src)
@@ -373,6 +390,7 @@ func (c *Copier) add(src, dstDir string) error {
 			src:    src,
 			dst:    dst,
 			root:   dst,
+			fresh:  dstFresh,
 			mode:   info.Mode(),
 			link:   target,
 			isLink: true,
@@ -391,6 +409,7 @@ func (c *Copier) add(src, dstDir string) error {
 			src:     src,
 			dst:     dst,
 			root:    dst,
+			fresh:   dstFresh,
 			size:    info.Size(),
 			mode:    info.Mode(),
 			times:   timesOf(info),
@@ -459,10 +478,12 @@ func (c *Copier) add(src, dstDir string) error {
 			}
 			return nil
 		}
+		_, entryStatErr := os.Lstat(entryDst)
 		job := copyJob{
 			src:     path,
 			dst:     filepath.Join(root, rel),
 			root:    root,
+			fresh:   os.IsNotExist(entryStatErr),
 			size:    fi.Size(),
 			mode:    fi.Mode(),
 			times:   timesOf(fi),
@@ -904,6 +925,7 @@ func (c *Copier) openCurrent() error {
 		c.linkFinal = job.dst
 		c.linkTarget = job.link
 		c.linkRoot = job.root
+		c.linkFresh = job.fresh
 		c.fileDone = 0
 		c.fileSize = 0
 		c.publish()
@@ -923,6 +945,7 @@ func (c *Copier) openCurrent() error {
 	c.jobMode = job.mode
 	c.jobTimes = job.times
 	c.jobRoot = job.root
+	c.jobFresh = job.fresh
 	c.fileDone = 0
 	c.fileSize = job.size
 	// Publish the scratch file's path straight away, so an abort that
@@ -1062,20 +1085,24 @@ func (c *Copier) finishCurrent() error {
 		}
 	}
 
-	// A move never replaces a destination that is already there, and the
-	// rename itself enforces it: planning refused the entries it knew
-	// about, but the destination can appear between planning and this
-	// commit, and a check-then-replace would silently overwrite whatever
-	// landed in the window. renameNoReplace refuses a taken name —
-	// symlink included — at the moment of the rename. A copy, by contrast,
-	// replaces deliberately (the user answered that question), through
+	// A move never replaces a destination that is already there, and a
+	// fresh copy (its destination was absent at planning) does not either:
+	// the rename itself enforces it, because a destination can appear
+	// between planning and this commit and a check-then-replace would
+	// silently overwrite whatever landed in the window. renameNoReplace
+	// refuses a taken name — symlink included — at the moment of the
+	// rename. A copy onto a destination that existed at planning replaces
+	// deliberately (the user answered that question), through
 	// replaceDestination's hold-aside.
 	var backup string
-	if c.move {
+	if c.move || c.jobFresh {
 		if err := renameNoReplace(name, final); err != nil {
 			os.Remove(name)
 			if errors.Is(err, os.ErrExist) {
-				return fmt.Errorf("move: %s already exists", final)
+				if c.move {
+					return fmt.Errorf("move: %s already exists", final)
+				}
+				return fmt.Errorf("copy: %s already exists", final)
 			}
 			return err
 		}
@@ -1156,16 +1183,20 @@ func (c *Copier) finishLink() error {
 		}
 	}
 
-	// A move never replaces a destination that is already there, and the
-	// rename itself enforces it (see finishCurrent): renameNoReplace
-	// refuses a taken name at the moment of the rename, symlink included.
-	// A copy replaces deliberately, through replaceDestination's hold-aside.
+	// A move — and a fresh copy, whose destination was absent at planning —
+	// never replaces a destination that is already there, and the rename
+	// itself enforces it (see finishCurrent). A copy onto a destination
+	// that existed at planning replaces deliberately, through
+	// replaceDestination's hold-aside.
 	var backup string
-	if c.move {
+	if c.move || c.linkFresh {
 		if err := renameNoReplace(scratch, final); err != nil {
 			os.Remove(scratch)
 			if errors.Is(err, os.ErrExist) {
-				return fmt.Errorf("move: %s already exists", final)
+				if c.move {
+					return fmt.Errorf("move: %s already exists", final)
+				}
+				return fmt.Errorf("copy: %s already exists", final)
 			}
 			return err
 		}

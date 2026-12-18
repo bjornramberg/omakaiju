@@ -173,7 +173,20 @@ func pasteCopyCmd(files []fs.Entry, dstDir string, gen int, clipboard *Clipboard
 			if filepath.Clean(dst) == filepath.Clean(f.Path) {
 				continue
 			}
-			if err := fs.CopyRecursive(f.Path, dst, &warns); err != nil {
+			// A destination absent now is copied without replacing: one that
+			// appears before the commit fails this entry instead of being
+			// silently overwritten without ever having been asked about
+			// (the no-conflict paste race). One already there was the
+			// subject of the overwrite question and keeps replace
+			// semantics. The large-copy Copier path does the same per job
+			// (copyJob.fresh).
+			var err error
+			if _, lerr := os.Lstat(dst); os.IsNotExist(lerr) {
+				err = fs.CopyRecursiveNoReplace(f.Path, dst, &warns)
+			} else {
+				err = fs.CopyRecursive(f.Path, dst, &warns)
+			}
+			if err != nil {
 				msg.failures = append(msg.failures, opFailure{name: f.Name, path: f.Path, err: err})
 				continue
 			}

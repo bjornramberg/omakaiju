@@ -232,7 +232,7 @@ func Copy(src, dst string, warn ...*[]MetaWarning) error {
 		return err
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		return copySymlink(src, dst)
+		return copySymlink(src, dst, false)
 	}
 	// Only a regular file can be streamed. Opening a FIFO waits for a
 	// writer that may never come, and a device has no end to copy, so a
@@ -322,7 +322,7 @@ func copyRecursive(src, dst string, visited []os.FileInfo, depth int, warn *[]Me
 
 	// A symlink is copied as a link. Following it is the whole bug.
 	if info.Mode()&os.ModeSymlink != 0 {
-		return copySymlink(src, dst)
+		return copySymlink(src, dst, noReplace)
 	}
 
 	if !info.IsDir() {
@@ -459,7 +459,7 @@ func copyDirAtomic(src, dst string, visited []os.FileInfo, depth int, info os.Fi
 // link back would leave the user with nothing at all.
 //
 // The link is always copied as a link, never as the file it points at.
-func copySymlink(src, dst string) error {
+func copySymlink(src, dst string, noReplace bool) error {
 	target, err := os.Readlink(src)
 	if err != nil {
 		return err
@@ -472,6 +472,12 @@ func copySymlink(src, dst string) error {
 	// and the link would then point at itself.
 	if isLinkToItsOwnDestination(src, dst, target) {
 		return fmt.Errorf("copy: %s points at its own destination", src)
+	}
+	// A destination that is itself a symlink is refused, as on the file
+	// path: putting the link in its place through it would replace the
+	// link's target entry rather than the name the user pointed at.
+	if err := refuseSymlinkFinal(dst); err != nil {
+		return err
 	}
 	dir := filepath.Dir(dst)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -503,10 +509,24 @@ func copySymlink(src, dst string) error {
 		return fail(fmt.Errorf("copy: %s was staged with the wrong target", dst))
 	}
 
-	backup, err := replaceDestination(tmp, dst)
-	if err != nil {
-		os.Remove(tmp)
-		return err
+	// A fresh destination is committed without replacing anything (see
+	// copyFileAtomic); an ordinary copy replaces deliberately.
+	var backup string
+	if noReplace {
+		if err := renameNoReplace(tmp, dst); err != nil {
+			os.Remove(tmp)
+			if errors.Is(err, os.ErrExist) {
+				return fmt.Errorf("copy: %s already exists", dst)
+			}
+			return err
+		}
+	} else {
+		b, err := replaceDestination(tmp, dst)
+		if err != nil {
+			os.Remove(tmp)
+			return err
+		}
+		backup = b
 	}
 	syncDir(dir)
 
