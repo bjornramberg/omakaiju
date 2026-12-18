@@ -120,14 +120,17 @@ func (t TopBar) Render() string {
 
 	name := t.appName(budget)
 	path := t.Theme.PathText().Render(TrimPathLeft(SanitizeName(t.Path), budget))
-	host := t.Theme.StatusText().Render(hostname)
+	// The hostname is system data, not app text: os.Hostname() can carry
+	// bytes a terminal would act on, so it is sanitised like the path beside
+	// it rather than rendered raw.
+	host := t.Theme.StatusText().Render(SanitizeName(hostname))
 
 	// Path stays ahead of the hostname: when the bar is too narrow, the host is
 	// the cell that gives way because it is the least specific of the three.
 	content := t.fit([]string{name, path}, sep, budget)
 
 	if t.Filter != "" {
-		filter := t.Theme.AccentText().Render("filter: " + t.Filter)
+		filter := t.Theme.AccentText().Render("filter: " + SanitizeName(t.Filter))
 		candidate := content + sep + filter
 		// The filter may use spare space, but it must not push off a host that
 		// would otherwise fit on the right.

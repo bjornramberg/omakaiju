@@ -39,7 +39,7 @@ func (b BottomBar) Render() string {
 	}
 
 	if b.Prompt != "" {
-		label := b.Prompt + "> "
+		label := SanitizeName(b.Prompt) + "> "
 		return b.line(b.Theme.AccentText().Render(label) + b.tail(label, b.PromptInput))
 	}
 
@@ -117,7 +117,16 @@ func (b BottomBar) confirmContent() string {
 // newest characters visible while typing. The caller must pass the space
 // already reduced by the prompt and the bar's own padding, otherwise the two
 // together exceed the terminal and the bar wraps.
+//
+// The input is sanitised here, at the sink, because a prompt's buffer is not
+// only what the user typed: the rename prompt opens pre-filled with the
+// file's name, and a hostile filename's escape bytes would otherwise reach
+// the terminal from the most ordinary prompt there is. Every text prompt —
+// rename, goto, filter, the bare input — shows its buffer through this one
+// function, so sanitising here covers them all; the buffer itself is
+// untouched, only what is drawn from it.
 func (b BottomBar) tail(prompt, input string) string {
+	input = SanitizeName(input)
 	avail := b.contentWidth() - DisplayWidth(prompt)
 	if avail < 1 {
 		return ""
