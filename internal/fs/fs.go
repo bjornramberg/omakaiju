@@ -240,7 +240,7 @@ func Copy(src, dst string, warn ...*[]MetaWarning) error {
 	if !info.Mode().IsRegular() {
 		return &refusedEntry{verb: "copy", path: src}
 	}
-	return copyFileAtomic(src, dst, info, firstCollector(warn))
+	return copyFileAtomic(src, dst, info, firstCollector(warn), false)
 }
 
 // copyMaxDepth bounds the recursion. A tree nested deeper than this is
@@ -268,7 +268,18 @@ const copyMaxDepth = 256
 // warn, when given, collects MetaWarnings for metadata the filesystem
 // refused without refusing the copy; without it every refusal fails.
 func CopyRecursive(src, dst string, warn ...*[]MetaWarning) error {
-	return copyRecursive(src, dst, nil, 0, firstCollector(warn))
+	return copyRecursive(src, dst, nil, 0, firstCollector(warn), dst, false)
+}
+
+// CopyRecursiveNoReplace is CopyRecursive for a destination the caller chose
+// as fresh — a keep-both paste name, say. An existing destination is refused
+// rather than replaced, and the refusal is enforced at each commit rename
+// (renameNoReplace), not only by the check on entry: a name that appears
+// while the copy runs fails this copy instead of being silently overwritten.
+// The ordinary copy above keeps its replace semantics, which the overwrite
+// answer to a paste prompt relies on.
+func CopyRecursiveNoReplace(src, dst string, warn ...*[]MetaWarning) error {
+	return copyRecursive(src, dst, nil, 0, firstCollector(warn), dst, true)
 }
 
 // copyRecursive does the work for CopyRecursive.
@@ -277,7 +288,14 @@ func CopyRecursive(src, dst string, warn ...*[]MetaWarning) error {
 // tree that reaches itself is reported rather than followed. It is the
 // current path only: the same directory legitimately reachable by two
 // different routes is copied twice, as the tree describes it.
-func copyRecursive(src, dst string, visited []os.FileInfo, depth int, warn *[]MetaWarning) error {
+//
+// dstRoot is the destination the user chose, so each entry's destination can
+// be checked for symlink components below it (see refuseSymlinkComponents).
+// noReplace refuses an existing destination at entry and commits without
+// replacing; a scratch tree built by copyDirAtomic recurses with its own
+// root and noReplace off, because the freshness that matters there is the
+// final rename back onto dst.
+func copyRecursive(src, dst string, visited []os.FileInfo, depth int, warn *[]MetaWarning, dstRoot string, noReplace bool) error {
 	if depth > copyMaxDepth {
 		return fmt.Errorf("copy: %s is nested more than %d levels deep", src, copyMaxDepth)
 	}
@@ -285,6 +303,21 @@ func copyRecursive(src, dst string, visited []os.FileInfo, depth int, warn *[]Me
 	info, err := os.Lstat(src)
 	if err != nil {
 		return err
+	}
+
+	// A destination at or below the chosen root that passes through a
+	// symlink would write the copy through the link — into ~/.ssh for a
+	// planted dst/report, say — while reporting success. Refuse it before
+	// anything is written along this path.
+	if err := refuseSymlinkComponents(dstRoot, dst); err != nil {
+		return err
+	}
+	if noReplace {
+		if _, err := os.Lstat(dst); err == nil {
+			return fmt.Errorf("copy: %s already exists", dst)
+		} else if !os.IsNotExist(err) {
+			return err
+		}
 	}
 
 	// A symlink is copied as a link. Following it is the whole bug.
@@ -298,7 +331,7 @@ func copyRecursive(src, dst string, visited []os.FileInfo, depth int, warn *[]Me
 		if !info.Mode().IsRegular() {
 			return &refusedEntry{verb: "copy", path: src}
 		}
-		return copyFileAtomic(src, dst, info, warn)
+		return copyFileAtomic(src, dst, info, warn, noReplace)
 	}
 
 	// Copying a directory into its own subtree would make the copy
@@ -325,7 +358,7 @@ func copyRecursive(src, dst string, visited []os.FileInfo, depth int, warn *[]Me
 	// then leaves the destination as it was, instead of a half-filled
 	// directory the user has to clear out by hand before trying again.
 	if _, err := os.Lstat(dst); os.IsNotExist(err) {
-		return copyDirAtomic(src, dst, visited, depth, info, warn)
+		return copyDirAtomic(src, dst, visited, depth, info, warn, noReplace)
 	}
 
 	visited = append(visited, info)
@@ -345,6 +378,8 @@ func copyRecursive(src, dst string, visited []os.FileInfo, depth int, warn *[]Me
 			visited,
 			depth+1,
 			warn,
+			dstRoot,
+			noReplace,
 		)
 		if err != nil {
 			return err
@@ -363,7 +398,7 @@ func copyRecursive(src, dst string, visited []os.FileInfo, depth int, warn *[]Me
 // The scratch directory is writable while the tree is built, then given the
 // source's exact mode and times. Writing the contents moves the directory's
 // time forward again, so setting it any earlier would not survive.
-func copyDirAtomic(src, dst string, visited []os.FileInfo, depth int, info os.FileInfo, warn *[]MetaWarning) error {
+func copyDirAtomic(src, dst string, visited []os.FileInfo, depth int, info os.FileInfo, warn *[]MetaWarning, noReplace bool) error {
 	dir := filepath.Dir(dst)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -374,7 +409,7 @@ func copyDirAtomic(src, dst string, visited []os.FileInfo, depth int, info os.Fi
 		return err
 	}
 
-	if err := copyRecursive(src, tmp, visited, depth, warn); err != nil {
+	if err := copyRecursive(src, tmp, visited, depth, warn, tmp, false); err != nil {
 		os.RemoveAll(tmp)
 		return err
 	}
@@ -396,7 +431,18 @@ func copyDirAtomic(src, dst string, visited []os.FileInfo, depth int, info os.Fi
 		}
 	}
 
-	if err := os.Rename(tmp, dst); err != nil {
+	if noReplace {
+		// The freshness of dst is enforced by the rename itself: a name
+		// that appeared while the tree was built is refused, not replaced
+		// (and an existing empty directory is not silently swapped away).
+		if err := renameNoReplace(tmp, dst); err != nil {
+			os.RemoveAll(tmp)
+			if errors.Is(err, os.ErrExist) {
+				return fmt.Errorf("copy: %s already exists", dst)
+			}
+			return err
+		}
+	} else if err := os.Rename(tmp, dst); err != nil {
 		os.RemoveAll(tmp)
 		return err
 	}
@@ -661,19 +707,17 @@ func Move(src, dst string, warn ...*[]MetaWarning) error {
 	}
 
 	// A rename replaces an existing name atomically, which would destroy
-	// whatever was there without a word. The destination is checked with
-	// Lstat, so a symlink counts as something that is already there and is
-	// not followed. This is the same check the app's rename prompt relies
-	// on.
-	if _, err := os.Lstat(dst); err == nil {
-		return fmt.Errorf("move: destination %s already exists", dst)
-	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("move: cannot check destination %s: %w", dst, err)
-	}
-
-	err := os.Rename(src, dst)
+	// whatever was there without a word. There is no check-then-rename
+	// window to fall through: renameNoReplace makes the kernel refuse a
+	// taken name (a symlink counts as taken, and is not followed) at the
+	// moment of the rename itself. This is the same refusal the app's
+	// rename prompt relies on.
+	err := renameNoReplace(src, dst)
 	if err == nil {
 		return nil
+	}
+	if errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("move: destination %s already exists", dst)
 	}
 	if !isCrossDevice(err) {
 		return err

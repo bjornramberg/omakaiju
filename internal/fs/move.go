@@ -1,6 +1,7 @@
 package fs
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -217,35 +218,30 @@ func (c *Copier) recordStepFailure(err error) {
 // runRenames settles the queued renames. It reports whether it queued new
 // copy work for a rename that turned out to cross devices.
 //
-// A destination that is already there is refused rather than replaced: the
-// check is repeated immediately before each rename because planning may be
-// stale. A refused rename is a per-entry failure, its source stays where it
-// was, and the rest of the batch continues.
+// A destination that is already there is refused rather than replaced, and
+// the refusal is the rename's own: renameNoReplace fails with EEXIST if the
+// name is taken, whenever it was taken. Checking with Lstat and then
+// renaming would let a file created between the check and the rename be
+// silently replaced — the planning-time check (see NewMover) remains only
+// to fail early with a clear list. A refused rename is a per-entry failure,
+// its source stays where it was, and the rest of the batch continues.
 func (c *Copier) runRenames() (moreCopyWork bool) {
 	for len(c.renames) > 0 {
 		job := c.renames[0]
 		c.renames = c.renames[1:]
 		c.renamePending.Add(-1)
 
-		if _, err := os.Lstat(job.dst); err == nil {
+		err := renameNoReplace(job.src, job.dst)
+		if err == nil {
+			c.renamed.Add(1)
+			continue
+		}
+		if errors.Is(err, os.ErrExist) {
 			c.failures = append(c.failures, MoveFailure{
 				Name: job.name,
 				Path: job.src,
 				Err:  fmt.Errorf("move: %s already exists", job.dst),
 			})
-			continue
-		} else if !os.IsNotExist(err) {
-			c.failures = append(c.failures, MoveFailure{
-				Name: job.name,
-				Path: job.src,
-				Err:  fmt.Errorf("move: cannot check %s: %w", job.dst, err),
-			})
-			continue
-		}
-
-		err := os.Rename(job.src, job.dst)
-		if err == nil {
-			c.renamed.Add(1)
 			continue
 		}
 

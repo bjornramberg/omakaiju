@@ -87,7 +87,9 @@ func TestCopierRefusesSymlinkedDestinationInsideSource(t *testing.T) {
 
 // The tree-copy path must refuse the same spelling. The link names the source
 // root itself, so before the guard resolved it the copy tried to write the
-// tree over itself and failed for the wrong reason.
+// tree over itself and failed for the wrong reason. The destination-symlink
+// refusal now fires first — it names the more specific cause — so either
+// refusal reading is accepted, as long as the source is untouched.
 func TestCopyRecursiveRefusesSymlinkedDestinationInsideSource(t *testing.T) {
 	base := t.TempDir()
 	src := filepath.Join(base, "docs")
@@ -100,8 +102,8 @@ func TestCopyRecursiveRefusesSymlinkedDestinationInsideSource(t *testing.T) {
 	if err == nil {
 		t.Fatal("copying a directory into a symlink that points at it should be refused")
 	}
-	if !strings.Contains(err.Error(), "into itself") {
-		t.Errorf("error = %q, want it to say the copy is into itself", err)
+	if !strings.Contains(err.Error(), "into itself") && !strings.Contains(err.Error(), "is a symlink") {
+		t.Errorf("error = %q, want it to refuse as into-itself or as a symlink destination", err)
 	}
 	assertSymlinkGuardTreeUntouched(t, src)
 }

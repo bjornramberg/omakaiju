@@ -221,13 +221,19 @@ func (m Model) startKeepBoth(plan *pastePlan) (tea.Model, tea.Cmd) {
 	m.opResult = fmt.Sprintf("copying %d file(s)...", len(files))
 
 	var warns []fs.MetaWarning
-	op := func(src, dst string) error { return fs.CopyRecursive(src, dst, &warns) }
+	// NoReplace: the destination name was chosen as free, but a file that
+	// appears under it before the copy commits must fail this entry, not be
+	// silently overwritten — keep-both promised to preserve what is there.
+	op := func(src, dst string) error { return fs.CopyRecursiveNoReplace(src, dst, &warns) }
 	return m, attachMetaWarnings(batchOpCmd("pasted", items, plan.skipped, nil, &clipboard, op), &warns)
 }
 
 // uniqueDestination returns path when it is free, or the first free
 // "name (1).ext" variant beside it. Keep both is meant to preserve the entry
-// that is already there, so it can never hand back an occupied name.
+// that is already there. The name it hands back was free when chosen;
+// whether it stays free is enforced by the copy itself
+// (CopyRecursiveNoReplace refuses to replace), so a name taken in between
+// fails that entry instead of being overwritten.
 func uniqueDestination(path string, isDir bool) string {
 	if _, err := os.Lstat(path); err != nil {
 		return path
