@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"time"
@@ -39,6 +40,12 @@ type Model struct {
 	// the cursor to a row inside it.
 	leftScroll  int
 	rightScroll int
+	// leftTruncated/rightTruncated report that the pane's listing on screen
+	// stopped at the read cap (see fs.ReadDirCapped) and the directory holds
+	// more entries than are shown. They belong to the listing, so a failed
+	// load leaves the previous listing's flag standing with it.
+	leftTruncated  bool
+	rightTruncated bool
 	// leftPending/rightPending hold the path of a listing the pane is still
 	// waiting for. The pane's path and listing are committed together when
 	// that listing arrives, so a failed load leaves both as they were.
@@ -50,6 +57,13 @@ type Model struct {
 	// separate from opErr: a pane reload must never erase the outcome of a
 	// file operation, and an operation must not erase a listing error.
 	loadErr error
+	// themeErr reports a theme file the app refused to read (see
+	// config.ErrThemeRefused): what is at the palette path is not a regular
+	// file under the size cap. Unlike loadErr it is not cleared by a listing
+	// or a keypress — the refusal stands until a readable palette replaces
+	// it — because falling back to the default palette in silence is how a
+	// FIFO at the theme path hides forever.
+	themeErr error
 	// opErr reports the last file-operation failure. It survives the pane
 	// reloads an operation triggers and is cleared only when the user acts.
 	opErr error
@@ -57,15 +71,15 @@ type Model struct {
 	clipboard     Clipboard
 	clipboardOn   bool
 	confirmDelete bool
-	deleteTarget  string
-	// deleteIsDir records whether the delete target is a directory, so the
+	// deleteTargets are the entries the delete prompt will act on: the entry
+	// under the cursor, or every marked entry in the listing when the cursor
+	// entry is one of the marked. The entries carry their own IsDir, so the
 	// permanent-delete question can say what the operation will remove.
-	deleteIsDir bool
+	deleteTargets []fs.Entry
 	// confirmPermanentDelete is the second delete step. The first key opens
 	// it, and only a further confirmation deletes anything permanently.
 	confirmPermanentDelete bool
-	permanentTarget        string
-	permanentIsDir         bool
+	permanentTargets       []fs.Entry
 	// confirmPaste holds a paste at the point where a destination name is
 	// already taken, so the user chooses overwrite, skip, or keep both.
 	confirmPaste bool
@@ -280,8 +294,8 @@ func NewModel(cfg config.Config, opts ...Option) Model {
 	// them; OMAKAIJU_NO_ICONS turns them off for a terminal without the font.
 	icons.SetEnabled(!cfg.NoIcons)
 
-	theme, err := config.LoadTheme(cfg.ThemePath)
-	if err != nil {
+	theme, themeErr := config.LoadTheme(cfg.ThemePath)
+	if themeErr != nil {
 		theme = config.DefaultTheme()
 	}
 
@@ -300,6 +314,12 @@ func NewModel(cfg config.Config, opts ...Option) Model {
 		crash:         &crashState{},
 		previewRender: &previewRenderCache{},
 		startedAt:     time.Now(),
+	}
+	if errors.Is(themeErr, config.ErrThemeRefused) {
+		// A missing or unparseable palette falls back quietly, as it always
+		// has; a refused one (a FIFO, a device, an over-cap file) is reported
+		// and stands until a readable palette replaces it.
+		m.themeErr = themeErr
 	}
 
 	// The watcher belongs to the model so it can be closed on quit and so the

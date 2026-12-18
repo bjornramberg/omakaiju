@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/bjornramberg/omakaiju/internal/fs"
 
@@ -24,8 +25,8 @@ func loadDirPreservingCmd(pane int, path string) tea.Cmd {
 
 func loadDirModeCmd(pane int, path string, preserve bool) tea.Cmd {
 	return safeCmd("load-dir", func() tea.Msg {
-		files, err := fs.ReadDir(path)
-		return dirLoadedMsg{pane: pane, path: path, files: files, err: err, preserve: preserve}
+		files, truncated, err := fs.ReadDirCapped(path)
+		return dirLoadedMsg{pane: pane, path: path, files: files, truncated: truncated, err: err, preserve: preserve}
 	})
 }
 
@@ -48,15 +49,6 @@ func batchOpCmd(verb string, items []opItem, skipped int, marks map[string]fs.En
 			msg.succeeded++
 		}
 		return msg
-	})
-}
-
-// singleOpCmd runs one path-based operation and reports it as a one-entry
-// result. The name is reported even when the operation fails, so the user can
-// tell which file was involved.
-func singleOpCmd(verb, name, path string, op func(string) error) tea.Cmd {
-	return safeCmd(verb, func() tea.Msg {
-		return singularResult(verb, name, op(path))
 	})
 }
 
@@ -157,8 +149,25 @@ func stepCopyCmd(copier *fs.Copier, gen int) tea.Cmd {
 	})
 }
 
-func deleteCmd(path string) tea.Cmd {
-	return singleOpCmd("deleted", filepath.Base(path), path, fs.Delete)
+// deleteCmd permanently deletes every target as one batch and reports one
+// aggregate result, so a marked set's outcome cannot race between per-entry
+// messages. marks is the marked snapshot the dispatch consumed: a failed
+// entry is put back into the marked set so it can be retried.
+func deleteCmd(targets []fs.Entry, marks map[string]fs.Entry) tea.Cmd {
+	return safeCmd("deleted", func() tea.Msg {
+		msg := fileOpMsg{verb: "deleted", marks: marks}
+		if len(targets) == 1 {
+			msg.name = targets[0].Name
+		}
+		for _, e := range targets {
+			if err := fs.Delete(e.Path); err != nil {
+				msg.failures = append(msg.failures, opFailure{name: e.Name, path: e.Path, err: err})
+				continue
+			}
+			msg.succeeded++
+		}
+		return msg
+	})
 }
 
 func openCmd(path, name string) tea.Cmd {
@@ -167,31 +176,51 @@ func openCmd(path, name string) tea.Cmd {
 	})
 }
 
-// trashCmd moves a path into the trash. Trash reports the payload's new
-// location alongside an error: once the rename has happened, a failure to
-// write the .trashinfo record leaves the file in the trash with nothing
-// pointing back to where it came from. That destination must be shown, or the
-// user is told the delete failed while the file is no longer where it was.
-func trashCmd(path string) tea.Cmd {
+// trashCmd moves every target into the trash as one batch. Trash reports
+// the payload's new location alongside an error: once the rename has
+// happened, a failure to write the .trashinfo record leaves the file in the
+// trash with nothing pointing back to where it came from. That destination
+// must be shown, or the user is told the delete failed while the file is no
+// longer where it was. marks is the marked snapshot the dispatch consumed: a
+// failed entry is put back into the marked set so it can be retried.
+func trashCmd(targets []fs.Entry, marks map[string]fs.Entry) tea.Cmd {
 	return safeCmd("trash", func() tea.Msg {
-		name := filepath.Base(path)
-		newPath, err := fs.Trash(path)
-		if err == nil {
-			return fileOpMsg{verb: "trashed", name: name, succeeded: 1}
+		msg := fileOpMsg{verb: "trashed", marks: marks}
+		if len(targets) == 1 {
+			msg.name = targets[0].Name
 		}
-
-		reason := readableOpError(err)
-		if newPath == "" {
-			return fileOpMsg{
-				verb:     "trashed",
-				failures: []opFailure{{name: name, path: path, err: err}},
-				text:     fmt.Sprintf("trash failed: %s did not move (%s)", name, reason),
+		var notes []string
+		moved := make(map[string]bool)
+		for _, e := range targets {
+			newPath, err := fs.Trash(e.Path)
+			if err == nil {
+				msg.succeeded++
+				continue
+			}
+			msg.failures = append(msg.failures, opFailure{name: e.Name, path: e.Path, err: err})
+			if newPath != "" {
+				moved[e.Path] = true
+				notes = append(notes, fmt.Sprintf("trashed %s to %s (write failed: %s)", e.Name, newPath, readableOpError(err)))
 			}
 		}
-		return fileOpMsg{
-			verb:     "trashed",
-			failures: []opFailure{{name: name, path: path, err: err}},
-			text:     fmt.Sprintf("trashed %s to %s (write failed: %s)", name, newPath, reason),
+		if len(notes) > 0 {
+			// A moved-but-unrecorded entry is named with its destination;
+			// entries that never moved are named as such beside it, and the
+			// count that did land is not left to arithmetic. For one entry
+			// this is the single-entry wording it has always had.
+			for _, f := range msg.failures {
+				if !moved[f.path] {
+					notes = append(notes, fmt.Sprintf("%s did not move (%s)", f.name, readableOpError(f.err)))
+				}
+			}
+			if msg.succeeded > 0 {
+				notes = append(notes, fmt.Sprintf("%d trashed", msg.succeeded))
+			}
+			msg.text = strings.Join(notes, "; ")
+		} else if len(targets) == 1 && len(msg.failures) == 1 {
+			f := msg.failures[0]
+			msg.text = fmt.Sprintf("trash failed: %s did not move (%s)", f.name, readableOpError(f.err))
 		}
+		return msg
 	})
 }

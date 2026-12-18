@@ -2,6 +2,7 @@ package fs
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -24,62 +25,116 @@ type Entry struct {
 	Mode os.FileMode
 }
 
+// readDirLimit bounds how many entries one directory listing collects.
+//
+// A directory holding millions of entries — an extracted archive gone wrong, a
+// cache, a shared mount — was read whole on every pane load and every preview,
+// allocating once per entry before anything could refuse it. The listing now
+// stops at the limit and says so (see ReadDirCapped), instead of spending the
+// machine's memory to show a directory nobody can browse in full anyway.
+//
+// It is a variable so a test can lower it; nothing else changes it.
+var readDirLimit = 200000
+
+// readDirBatch is how many entries one ReadDir call asks the OS for at a time,
+// so the listing's working set stays at one batch plus the capped result
+// rather than every entry in the directory at once.
+const readDirBatch = 1024
+
+// ReadDir lists path in display order. It is ReadDirCapped with the truncation
+// report dropped, for callers that show a listing they gathered themselves.
 func ReadDir(path string) ([]Entry, error) {
+	entries, _, err := ReadDirCapped(path)
+	return entries, err
+}
+
+// ReadDirCapped lists path in display order, stopping at readDirLimit entries.
+//
+// The second result reports that the directory holds more than was collected:
+// the entries returned are a prefix of the directory by read order, sorted for
+// display, and the caller that shows a listing must say the rest is missing
+// rather than presenting a truncated directory as the whole of it.
+func ReadDirCapped(path string) ([]Entry, bool, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer f.Close()
 
-	entries, err := f.ReadDir(-1)
-	if err != nil {
-		return nil, err
+	result := make([]Entry, 0, min(readDirLimit, readDirBatch))
+	raw := 0
+	for raw < readDirLimit {
+		batch := readDirBatch
+		if remaining := readDirLimit - raw; remaining < batch {
+			batch = remaining
+		}
+		entries, err := f.ReadDir(batch)
+		raw += len(entries)
+		for _, e := range entries {
+			info, err := e.Info()
+			if err != nil {
+				continue
+			}
+
+			full := filepath.Join(path, e.Name())
+			size := info.Size()
+			modTime := info.ModTime()
+			isDir := e.IsDir()
+
+			// DirEntry.IsDir reports the raw directory entry, so a symlink to a
+			// directory comes back false. Since every other part of the app treats
+			// the target as the real entry, the link is resolved here so Enter
+			// navigates instead of handing a directory to the desktop opener.
+			// Mode stays the link's own so the permissions column keeps its l,
+			// while size and mtime come from the target because the link's own
+			// size is just the length of the path it stores.
+			isLink := info.Mode()&os.ModeSymlink != 0
+			if isLink {
+				if target, err := os.Stat(full); err == nil {
+					isDir = target.IsDir()
+					size = target.Size()
+					modTime = target.ModTime()
+				}
+				// A dangling link resolves to nothing and stays a file: Enter then
+				// hands it to the desktop opener, which reports the broken target
+				// instead of the pane silently refusing to open.
+			}
+
+			result = append(result, Entry{
+				Name:    e.Name(),
+				Path:    full,
+				IsDir:   isDir,
+				IsLink:  isLink,
+				Size:    size,
+				ModTime: modTime.Unix(),
+				Mode:    info.Mode(),
+			})
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return nil, false, err
+		}
+		if len(entries) == 0 {
+			break
+		}
 	}
 
-	result := make([]Entry, 0, len(entries))
-	for _, e := range entries {
-		info, err := e.Info()
-		if err != nil {
-			continue
+	// Reaching the limit exactly at the directory's end is a whole listing, not
+	// a truncated one: one peek entry past the limit tells the two apart.
+	truncated := false
+	if raw >= readDirLimit {
+		extra, err := f.ReadDir(1)
+		if len(extra) > 0 {
+			truncated = true
+		} else if err != nil && !errors.Is(err, io.EOF) {
+			return nil, false, err
 		}
-
-		full := filepath.Join(path, e.Name())
-		size := info.Size()
-		modTime := info.ModTime()
-		isDir := e.IsDir()
-
-		// DirEntry.IsDir reports the raw directory entry, so a symlink to a
-		// directory comes back false. Since every other part of the app treats
-		// the target as the real entry, the link is resolved here so Enter
-		// navigates instead of handing a directory to the desktop opener.
-		// Mode stays the link's own so the permissions column keeps its l,
-		// while size and mtime come from the target because the link's own
-		// size is just the length of the path it stores.
-		isLink := info.Mode()&os.ModeSymlink != 0
-		if isLink {
-			if target, err := os.Stat(full); err == nil {
-				isDir = target.IsDir()
-				size = target.Size()
-				modTime = target.ModTime()
-			}
-			// A dangling link resolves to nothing and stays a file: Enter then
-			// hands it to the desktop opener, which reports the broken target
-			// instead of the pane silently refusing to open.
-		}
-
-		result = append(result, Entry{
-			Name:    e.Name(),
-			Path:    full,
-			IsDir:   isDir,
-			IsLink:  isLink,
-			Size:    size,
-			ModTime: modTime.Unix(),
-			Mode:    info.Mode(),
-		})
 	}
 
 	SortEntries(result)
-	return result, nil
+	return result, truncated, nil
 }
 
 // SortMode selects the ordering applied to a pane listing. The cycle is
@@ -794,14 +849,19 @@ func CountLines(path string) (int, error) {
 	return count, scanner.Err()
 }
 
-// walkLimit bounds how many files a single walk collects.
+// walkLimit bounds how many entries a single walk visits.
 //
 // The finder's walk has no ignore list, so it sees everything under the
-// root: vendored dependencies, caches, object stores. Each path is kept in
-// memory, and the matcher allocates several times that again, so an
+// root: vendored dependencies, caches, object stores. Each file path is kept
+// in memory, and the matcher allocates several times that again, so an
 // unbounded walk of a very large tree can exhaust the machine's memory.
 // That is a fatal error rather than a panic, and nothing recovers from it:
 // the process dies with the terminal still in raw mode.
+//
+// Directories counted toward the limit as well as files: counting only files
+// let a tree of empty directories be walked in full, visitors and all, which
+// is the same unbounded work with nothing kept. A budget on entries visited
+// bounds the walk itself, whatever the tree is made of.
 //
 // The limit is high enough that no ordinary tree reaches it, and the finder
 // says so when it does.
@@ -820,12 +880,13 @@ type WalkResult struct {
 
 // WalkDir collects the files under root, sorted by path.
 //
-// The walk stops at walkLimit and reports that it did, so the caller can
-// tell the user the results are partial rather than pretending the tree
-// ended there.
+// The walk stops after visiting walkLimit entries — directories included —
+// and reports that it did, so the caller can tell the user the results are
+// partial rather than pretending the tree ended there.
 func WalkDir(root string) (WalkResult, error) {
 	var files []string
 	truncated := false
+	visited := 0
 
 	// Deliberately recursive with no ignore list: the finder must see the
 	// whole tree under root, including dot-dirs, vendored deps and caches.
@@ -834,12 +895,15 @@ func WalkDir(root string) (WalkResult, error) {
 		if err != nil {
 			return nil
 		}
+		if path != root {
+			visited++
+			if visited > walkLimit {
+				truncated = true
+				return filepath.SkipAll
+			}
+		}
 		if d.IsDir() {
 			return nil
-		}
-		if len(files) >= walkLimit {
-			truncated = true
-			return filepath.SkipAll
 		}
 		files = append(files, path)
 		return nil

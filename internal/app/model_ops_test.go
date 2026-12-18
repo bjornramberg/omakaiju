@@ -1844,8 +1844,8 @@ func TestDeleteOnDirectoryTrees(t *testing.T) {
 	if m.confirmDelete {
 		t.Error("trashing should close the delete prompt")
 	}
-	if m.deleteTarget != "" {
-		t.Errorf("trashing should clear the delete target, got %q", m.deleteTarget)
+	if len(m.deleteTargets) != 0 {
+		t.Errorf("trashing should clear the delete targets, got %v", m.deleteTargets)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "subdir")); !os.IsNotExist(err) {
 		t.Error("trashing a directory should move the whole tree")
@@ -2108,8 +2108,8 @@ func TestDeleteOnParentRowRefuses(t *testing.T) {
 	if cmd != nil {
 		t.Error("deleting the parent row must not dispatch anything")
 	}
-	if got.confirmDelete || got.deleteTarget != "" {
-		t.Errorf("the delete prompt opened for %q", got.deleteTarget)
+	if got.confirmDelete || len(got.deleteTargets) != 0 {
+		t.Errorf("the delete prompt opened for %v", got.deleteTargets)
 	}
 	if want := "the parent directory cannot be deleted"; got.opResult != want {
 		t.Errorf("opResult = %q, want %q", got.opResult, want)

@@ -1,11 +1,15 @@
 package config
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"charm.land/lipgloss/v2"
 	"github.com/BurntSushi/toml"
@@ -136,21 +140,61 @@ func norm(v string) string {
 	return v
 }
 
+// ErrThemeRefused marks a theme file LoadTheme declined to read: not a
+// regular file, or larger than the cap. It is distinct from a missing or
+// unparseable file, which fall back to the default palette as they always
+// have, because a refusal means something at the theme path is actively not
+// a palette — a FIFO, a device, a multi-gigabyte file — and the caller must
+// be able to tell the user rather than fall back silently.
+var ErrThemeRefused = errors.New("theme file refused")
+
+// maxThemeBytes caps how much of a theme file is read into memory. A palette
+// is a dozen colour strings; a megabyte is generous by orders of magnitude,
+// and without a cap OMARCHY_COLORS=/dev/zero — or simply a very large file —
+// is read until the machine runs out of memory, before the interface draws
+// anything. It is a variable so a test can lower it.
+var maxThemeBytes = 1 << 20
+
 // LoadTheme reads an omarchy palette and maps it onto the UI's palette. Missing
 // values fall back to sensible relatives so a partial palette still renders
 // coherently rather than falling back wholesale to the defaults.
 func LoadTheme(path string) (Theme, error) {
-	data, err := os.ReadFile(path)
+	// O_NONBLOCK is what makes the open safe: opening a FIFO read-only waits
+	// for a writer that may never come, which would hang startup forever.
+	// With the flag the open returns at once, and the check below refuses
+	// anything that is not a regular file by name. A regular file is
+	// unaffected by the flag: its reads behave exactly as before.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return Theme{}, err
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return Theme{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return Theme{}, fmt.Errorf("%w: %s is not a regular file", ErrThemeRefused, path)
+	}
+
+	// One byte past the cap, so an over-cap file is refused rather than
+	// silently read short and parsed as though it were whole.
+	data, err := io.ReadAll(io.LimitReader(f, int64(maxThemeBytes)+1))
+	if err != nil {
+		return Theme{}, err
+	}
+	if len(data) > maxThemeBytes {
+		return Theme{}, fmt.Errorf("%w: %s exceeds the %d-byte theme limit", ErrThemeRefused, path, maxThemeBytes)
 	}
 
 	defaults := DefaultTheme()
 
 	// The legacy template nests values under [omarchy]; try it first and fall
-	// through to the flat palette.
+	// through to the flat palette. Each decode streams from the bytes already
+	// read, rather than copying them into a string for every attempt.
 	var legacy legacyThemeFile
-	if _, err := toml.Decode(string(data), &legacy); err == nil && legacy.Omarchy.Primary != "" {
+	if _, err := toml.NewDecoder(bytes.NewReader(data)).Decode(&legacy); err == nil && legacy.Omarchy.Primary != "" {
 		o := legacy.Omarchy
 		return Theme{
 			Primary:     norm(first(defaults.Primary, o.Primary)),
@@ -163,7 +207,7 @@ func LoadTheme(path string) (Theme, error) {
 	}
 
 	var c omarchyColors
-	if _, err := toml.Decode(string(data), &c); err != nil {
+	if _, err := toml.NewDecoder(bytes.NewReader(data)).Decode(&c); err != nil {
 		return Theme{}, err
 	}
 
