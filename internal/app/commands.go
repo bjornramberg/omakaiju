@@ -52,15 +52,6 @@ func batchOpCmd(verb string, items []opItem, skipped int, marks map[string]fs.En
 	})
 }
 
-// singleOpCmd runs one path-based operation and reports it as a one-entry
-// result. The name is reported even when the operation fails, so the user can
-// tell which file was involved.
-func singleOpCmd(verb, name, path string, op func(string) error) tea.Cmd {
-	return safeCmd(verb, func() tea.Msg {
-		return singularResult(verb, name, op(path))
-	})
-}
-
 // copyProgressThreshold is the size below which a copy runs synchronously.
 // Showing a bar for a handful of bytes only produces a one-frame flash, so
 // small copies keep the simple path and just report a result.
