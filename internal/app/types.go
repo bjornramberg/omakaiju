@@ -16,7 +16,11 @@ type dirLoadedMsg struct {
 	pane  int
 	path  string
 	files []fs.Entry
-	err   error
+	// truncated reports that the directory held more entries than the listing
+	// collected (see fs.ReadDirCapped), so what is on screen is a prefix of
+	// it. The pane says so rather than presenting a partial listing whole.
+	truncated bool
+	err       error
 	// preserve keeps the pane's cursor and filter across the load. It is set
 	// for a refresh caused by a change on disk and for the reload after an
 	// operation, where neither an unrelated entry appearing nor a file being

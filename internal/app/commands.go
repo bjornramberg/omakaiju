@@ -24,8 +24,8 @@ func loadDirPreservingCmd(pane int, path string) tea.Cmd {
 
 func loadDirModeCmd(pane int, path string, preserve bool) tea.Cmd {
 	return safeCmd("load-dir", func() tea.Msg {
-		files, err := fs.ReadDir(path)
-		return dirLoadedMsg{pane: pane, path: path, files: files, err: err, preserve: preserve}
+		files, truncated, err := fs.ReadDirCapped(path)
+		return dirLoadedMsg{pane: pane, path: path, files: files, truncated: truncated, err: err, preserve: preserve}
 	})
 }
 

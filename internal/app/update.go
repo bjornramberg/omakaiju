@@ -146,6 +146,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.loadErr = nil
 		m.setPending(msg.pane, "")
+		m.setListTruncated(msg.pane, msg.truncated)
 		if msg.pane == 0 {
 			m.leftPath = msg.path
 			m.leftFiles = msg.files

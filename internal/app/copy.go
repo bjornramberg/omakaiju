@@ -122,7 +122,9 @@ func copyTotalBytes(files []fs.Entry) int64 {
 }
 
 // dirContentSize sums the files beneath root. budget is shared across every
-// directory in the batch; once it is exhausted the walk stops. A truncated
+// directory in the batch and counts every entry visited — directories as well
+// as files, since a tree of empty directories is the same unbounded walk with
+// nothing to show for it — and once it is exhausted the walk stops. A truncated
 // walk can only understate the size, which at worst keeps a copy on the simple
 // path rather than stalling the key press.
 func dirContentSize(root string, budget *int) int64 {
@@ -131,13 +133,15 @@ func dirContentSize(root string, budget *int) int64 {
 		if err != nil {
 			return nil
 		}
+		if path != root {
+			if *budget <= 0 {
+				return filepath.SkipAll
+			}
+			*budget--
+		}
 		if d.IsDir() {
 			return nil
 		}
-		if *budget <= 0 {
-			return filepath.SkipAll
-		}
-		*budget--
 		if info, err := d.Info(); err == nil {
 			total += info.Size()
 		}

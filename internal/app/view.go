@@ -264,6 +264,11 @@ func (m Model) view() tea.View {
 			bottomBar.Error = m.loadErr.Error()
 		} else if m.opResult != "" {
 			bottomBar.OpResult = m.opResult
+		} else if m.listTruncatedOf(m.activePane) {
+			// The listing stopped at the read cap: what is on screen is a
+			// prefix of the directory, and the user has to be told rather
+			// than left believing the directory ends there.
+			bottomBar.OpResult = fmt.Sprintf("listing truncated: showing %d entries", m.visibleCount(m.activePane))
 		} else if layout.PreviewSuppressed() {
 			// The preview is on, but the layout gave its column to the file
 			// panes because the terminal is too narrow for both. Say so, so

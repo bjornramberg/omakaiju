@@ -39,6 +39,12 @@ type Model struct {
 	// the cursor to a row inside it.
 	leftScroll  int
 	rightScroll int
+	// leftTruncated/rightTruncated report that the pane's listing on screen
+	// stopped at the read cap (see fs.ReadDirCapped) and the directory holds
+	// more entries than are shown. They belong to the listing, so a failed
+	// load leaves the previous listing's flag standing with it.
+	leftTruncated  bool
+	rightTruncated bool
 	// leftPending/rightPending hold the path of a listing the pane is still
 	// waiting for. The pane's path and listing are committed together when
 	// that listing arrives, so a failed load leaves both as they were.

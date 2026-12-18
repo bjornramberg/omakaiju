@@ -136,7 +136,13 @@ func (p Preview) renderImageContent(c Content) string {
 // renderDirectoryContent frames a directory's item count.
 func (p Preview) renderDirectoryContent(c Content) string {
 	header := p.header(filepath.Base(p.path) + "/")
-	count := p.Theme.StatusText().Render(fmt.Sprintf("%d items", c.Count))
+	label := fmt.Sprintf("%d items", c.Count)
+	if c.DirTruncated {
+		// The read stopped at its cap, so the count is a floor, not the
+		// directory's size. The "+" says so in the space a count has.
+		label = fmt.Sprintf("%d+ items", c.Count)
+	}
+	count := p.Theme.StatusText().Render(label)
 	return p.panel(header + "\n\n" + count)
 }
 

@@ -326,6 +326,24 @@ func (m Model) parentPath(pane int) string {
 	return parent
 }
 
+// setListTruncated records whether the pane's listing stopped at the read cap.
+func (m *Model) setListTruncated(pane int, truncated bool) {
+	if pane == 0 {
+		m.leftTruncated = truncated
+	} else {
+		m.rightTruncated = truncated
+	}
+}
+
+// listTruncatedOf reports whether the pane's listing is a prefix of its
+// directory because the read stopped at the cap.
+func (m Model) listTruncatedOf(pane int) bool {
+	if pane == 0 {
+		return m.leftTruncated
+	}
+	return m.rightTruncated
+}
+
 // listRows is how many file rows the pane's listing has room for. It must agree
 // with paneViews exactly: the pane's height comes from the layout, only the
 // active pane carries a status row, because the status names the marked set and

@@ -71,6 +71,10 @@ type Content struct {
 	Hex string
 	// Count is the number of items in a directory.
 	Count int
+	// DirTruncated reports that the directory held more items than the read
+	// cap collected (see fs.ReadDirCapped), so Count is a prefix of it. The
+	// panel marks the count rather than presenting it as exact.
+	DirTruncated bool
 	// Meta describes a file with no richer preview.
 	Meta Metadata
 	// Err is the failure, if any.
@@ -108,11 +112,11 @@ func Load(path string, theme config.Theme) Content {
 	}
 
 	if info.IsDir() {
-		entries, err := fs.ReadDir(path)
+		entries, truncated, err := fs.ReadDirCapped(path)
 		if err != nil {
 			return Content{Kind: KindError, Err: err}
 		}
-		return Content{Kind: KindDirectory, Count: len(entries)}
+		return Content{Kind: KindDirectory, Count: len(entries), DirTruncated: truncated}
 	}
 
 	switch fs.DetectFileType(path) {
