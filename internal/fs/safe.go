@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 // tempPrefix names the scratch files a copy writes before renaming them into
@@ -75,13 +77,22 @@ func SameFile(a, b string) (bool, error) {
 //
 // The source is never modified. A copy that cannot finish leaves dst exactly
 // as it was.
-func copyFileAtomic(src, dst string, info os.FileInfo, warn *[]MetaWarning) error {
+func copyFileAtomic(src, dst string, info os.FileInfo, warn *[]MetaWarning, noReplace bool) error {
 	same, err := SameFile(src, dst)
 	if err != nil {
 		return err
 	}
 	if same {
 		return fmt.Errorf("copy: %s would overwrite itself", src)
+	}
+
+	// A destination that is itself a symlink is refused rather than
+	// replaced or written through: what the copy would land on is the
+	// link's target, which the user never chose as the destination. The
+	// intermediate components are checked by the callers that know the
+	// chosen destination root (see refuseSymlinkComponents).
+	if err := refuseSymlinkFinal(dst); err != nil {
+		return err
 	}
 
 	dir := filepath.Dir(dst)
@@ -166,10 +177,26 @@ func copyFileAtomic(src, dst string, info os.FileInfo, warn *[]MetaWarning) erro
 		return fmt.Errorf("copy: %s is incomplete (%d of %d bytes)", src, written, srcInfo.Size())
 	}
 
-	backup, err := replaceDestination(tmpName, dst)
-	if err != nil {
-		os.Remove(tmpName)
-		return err
+	// A fresh destination is committed without replacing anything: the
+	// rename itself refuses a name that appeared while the scratch file
+	// was written. An ordinary copy replaces deliberately, through
+	// replaceDestination's hold-aside.
+	var backup string
+	if noReplace {
+		if err := renameNoReplace(tmpName, dst); err != nil {
+			os.Remove(tmpName)
+			if errors.Is(err, os.ErrExist) {
+				return fmt.Errorf("copy: %s already exists", dst)
+			}
+			return err
+		}
+	} else {
+		b, err := replaceDestination(tmpName, dst)
+		if err != nil {
+			os.Remove(tmpName)
+			return err
+		}
+		backup = b
 	}
 	placed = true
 
@@ -414,6 +441,171 @@ func renameIntoPlace(tmp, dst string) error {
 	return err
 }
 
+// renameat2Fn is renameat2(RENAME_NOREPLACE) relative to the given directory
+// descriptors (AT_FDCWD for a plain path). Relative to an opened directory it
+// also pins which directory the entry is taken from, so a swap of that
+// directory's name afterwards cannot redirect the rename. It is a variable
+// so a test can inject the unsupported-filesystem errors the fallback below
+// answers.
+var renameat2Fn = func(oldDirfd int, oldPath string, newDirfd int, newPath string) error {
+	return unix.Renameat2(oldDirfd, oldPath, newDirfd, newPath, unix.RENAME_NOREPLACE)
+}
+
+// renameNoReplace renames src to dst only if dst is not there already: the
+// rename itself refuses (EEXIST) rather than a check beforehand deciding
+// and a racing writer taking the name in between. A check followed by
+// os.Rename is the classic check-then-act race — on Linux the rename
+// replaces whatever appeared in the window, silently and without the
+// overwrite prompt the check existed to trigger. renameat2(RENAME_NOREPLACE)
+// makes the kernel enforce it, for files and directories alike.
+func renameNoReplace(src, dst string) error {
+	return renameNoReplaceAt(unix.AT_FDCWD, src, unix.AT_FDCWD, dst)
+}
+
+// renameNoReplaceAt is renameNoReplace relative to directory descriptors:
+// the source name is taken from oldDirfd and the destination name created
+// in newDirfd (AT_FDCWD for plain paths).
+//
+// A filesystem without rename2 (some FAT/exFAT mounts, FUSE, old kernels)
+// answers ENOSYS/EINVAL/EOPNOTSUPP. Files fall back to link+unlink: creating
+// the destination link refuses a taken name atomically, and the source name
+// is then dropped — if that drop fails the new name is rolled back so a
+// failed rename leaves no duplicate behind. Directories cannot be linked,
+// so they fall back to the pre-rename2 behaviour this helper replaced (check
+// the destination, then rename): on such a filesystem there is no atomic
+// primitive to do better with, and refusing every directory move outright
+// would break moves that worked for years. The check is documented here so
+// nobody mistakes the fallback for the guarantee.
+func renameNoReplaceAt(oldDirfd int, oldPath string, newDirfd int, newPath string) error {
+	err := renameat2Fn(oldDirfd, oldPath, newDirfd, newPath)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, syscall.ENOSYS) && !errors.Is(err, syscall.EINVAL) && !errors.Is(err, syscall.EOPNOTSUPP) {
+		return err
+	}
+	if lerr := unix.Linkat(oldDirfd, oldPath, newDirfd, newPath, 0); lerr == nil {
+		if uerr := unlinkAt(oldDirfd, oldPath); uerr != nil {
+			_ = unlinkAt(newDirfd, newPath)
+			return uerr
+		}
+		return nil
+	} else if errors.Is(lerr, os.ErrExist) || isCrossDevice(lerr) {
+		return lerr
+	}
+	if isDirAt(oldDirfd, oldPath) {
+		if existsAt(newDirfd, newPath) {
+			return syscall.EEXIST
+		}
+		return unix.Renameat(oldDirfd, oldPath, newDirfd, newPath)
+	}
+	return err
+}
+
+// unlinkAt removes the name inside dirfd (or by plain path for AT_FDCWD).
+func unlinkAt(dirfd int, path string) error {
+	if dirfd == unix.AT_FDCWD {
+		return os.Remove(path)
+	}
+	return unix.Unlinkat(dirfd, path, 0)
+}
+
+// isDirAt reports whether the name inside dirfd is a directory, without
+// following a final symlink.
+func isDirAt(dirfd int, path string) bool {
+	var st unix.Stat_t
+	if err := unix.Fstatat(dirfd, path, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return false
+	}
+	return st.Mode&unix.S_IFMT == unix.S_IFDIR
+}
+
+// existsAt reports whether the name inside dirfd is taken by anything.
+func existsAt(dirfd int, path string) bool {
+	var st unix.Stat_t
+	return unix.Fstatat(dirfd, path, &st, unix.AT_SYMLINK_NOFOLLOW) == nil
+}
+
+// refuseSymlinkComponents refuses a copy destination at or below root whose
+// path passes through a symlink.
+//
+// A copy that writes by joined path follows whatever a path component names:
+// a destination tree holding a planted symlink — dst/report -> ~/.ssh, or a
+// link an extracted archive left inside an existing destination directory —
+// sends the copied files through it while reporting success. Checking each
+// existing component below the destination the user chose (root), the final
+// one included, refuses those before anything is written through them. The
+// components at and above root are the pane path the user navigated to, and
+// are not second-guessed: a pane inside a symlinked home is the user's own
+// layout, not a planted redirect.
+//
+// The check is repeated at commit time by callers whose writes span time
+// (the steppable copier), which narrows the swap-after-check window to
+// between the last check and the rename. Closing it entirely needs
+// fd-relative creation throughout; refusing what is there when checked is
+// what stops the planted-link case, which needs no race at all.
+func refuseSymlinkComponents(root, dst string) error {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	absDst, err := filepath.Abs(dst)
+	if err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(absRoot, absDst)
+	if err != nil {
+		return err
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		// Not below the chosen root: there is no below-root path to check,
+		// and the caller compares destination against source separately.
+		return nil
+	}
+	// The root itself is checked too, not only what is below it: a nested
+	// destination's root is the tree the copy chose, and swapping that
+	// directory's name for a symlink after planning must refuse just as a
+	// swapped component below it does.
+	if err := refuseSymlinkFinal(absRoot); err != nil {
+		return err
+	}
+	if rel == "." {
+		return nil
+	}
+	current := absRoot
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		if errors.Is(err, os.ErrNotExist) {
+			// Nothing below a name that does not exist can be a symlink
+			// yet; the copy creates what is missing as real entries.
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("copy: cannot check destination %s: %w", current, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("copy: destination %s is a symlink", current)
+		}
+	}
+	return nil
+}
+
+// refuseSymlinkFinal refuses dst itself when it exists as a symlink.
+func refuseSymlinkFinal(dst string) error {
+	info, err := os.Lstat(dst)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("copy: cannot check destination %s: %w", dst, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("copy: destination %s is a symlink", dst)
+	}
+	return nil
+}
+
 // copyTree copies the directory src into dst.
 //
 // Every file is written through a scratch file and renamed into place, so a
@@ -427,12 +619,25 @@ func renameIntoPlace(tmp, dst string) error {
 // A directory is made writable while it is filled and only then given the
 // source's exact mode and times. Its time cannot be set at creation: each
 // entry written into it moves that time forward again.
-func copyTree(src, dst string, warn *[]MetaWarning) error {
+func copyTree(src, dst string, warn *[]MetaWarning, noReplace bool) error {
 	info, err := os.Stat(src)
 	if err != nil {
 		return err
 	}
+	// A destination directory that is a symlink would receive the whole
+	// tree through the link. Each level of the recursion checks its own
+	// destination this way, so a link planted at any depth of an existing
+	// destination tree is refused before anything is written through it.
+	if err := refuseSymlinkFinal(dst); err != nil {
+		return err
+	}
 	_, statErr := os.Lstat(dst)
+	if noReplace && statErr == nil {
+		// A move's tree copy starts from a destination that did not exist
+		// when checked. One that exists now appeared in between — refuse
+		// rather than merge into (and overwrite within) it.
+		return fmt.Errorf("move: %s already exists", dst)
+	}
 	created := os.IsNotExist(statErr)
 	// The owner's write and search bits stay on while the copy fills the
 	// directory. The exact mode is applied after the contents are in place.
@@ -461,11 +666,11 @@ func copyTree(src, dst string, warn *[]MetaWarning) error {
 		}
 		switch {
 		case entryInfo.Mode()&os.ModeSymlink != 0:
-			if err := copySymlink(srcPath, dstPath); err != nil {
+			if err := copySymlink(srcPath, dstPath, noReplace); err != nil {
 				return err
 			}
 		case entryInfo.IsDir():
-			if err := copyTree(srcPath, dstPath, warn); err != nil {
+			if err := copyTree(srcPath, dstPath, warn, noReplace); err != nil {
 				return err
 			}
 		case !entryInfo.Mode().IsRegular():
@@ -473,7 +678,7 @@ func copyTree(src, dst string, warn *[]MetaWarning) error {
 			// forever. Refuse it by name instead.
 			return &refusedEntry{verb: "move", path: srcPath}
 		default:
-			if err := copyFileAtomic(srcPath, dstPath, entryInfo, warn); err != nil {
+			if err := copyFileAtomic(srcPath, dstPath, entryInfo, warn, noReplace); err != nil {
 				return err
 			}
 		}
@@ -571,7 +776,7 @@ func moveAcrossDevices(src, dst string, warn *[]MetaWarning) error {
 		if err != nil {
 			return err
 		}
-		if err := copySymlink(src, dst); err != nil {
+		if err := copySymlink(src, dst, true); err != nil {
 			return err
 		}
 		after, err := os.Lstat(src)
@@ -592,7 +797,7 @@ func moveAcrossDevices(src, dst string, warn *[]MetaWarning) error {
 	}
 
 	if info.IsDir() {
-		if err := copyTree(src, dst, warn); err != nil {
+		if err := copyTree(src, dst, warn, true); err != nil {
 			return err
 		}
 		if err := verifyTree(src, dst); err != nil {
@@ -605,7 +810,7 @@ func moveAcrossDevices(src, dst string, warn *[]MetaWarning) error {
 		return &refusedEntry{verb: "move", path: src}
 	}
 
-	if err := copyFileAtomic(src, dst, info, warn); err != nil {
+	if err := copyFileAtomic(src, dst, info, warn, true); err != nil {
 		return err
 	}
 

@@ -119,7 +119,7 @@ func TestCopySymlinkHoldsDestinationAside(t *testing.T) {
 		dst := filepath.Join(dstDir, "link")
 		writeSafetyFile(t, dst, "the file that was already there")
 
-		if err := copySymlink(src, dst); err != nil {
+		if err := copySymlink(src, dst, false); err != nil {
 			t.Fatalf("copySymlink: %v", err)
 		}
 		info, err := os.Lstat(dst)
@@ -154,7 +154,7 @@ func TestCopySymlinkHoldsDestinationAside(t *testing.T) {
 		}
 		defer func() { renameIntoPlaceFn = previous }()
 
-		if err := copySymlink(src, dst); err == nil {
+		if err := copySymlink(src, dst, false); err == nil {
 			t.Fatal("the replacement should have failed")
 		}
 		if got := readFile(t, dst); got != old {
@@ -176,7 +176,7 @@ func TestCopySymlinkHoldsDestinationAside(t *testing.T) {
 		if err := os.Symlink(dst, own); err != nil {
 			t.Skipf("symlinks unsupported: %v", err)
 		}
-		if err := copySymlink(own, dst); err == nil {
+		if err := copySymlink(own, dst, false); err == nil {
 			t.Fatal("a link pointing at its own destination should be refused")
 		}
 		if got := readFile(t, dst); got != old {

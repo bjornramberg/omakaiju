@@ -3,6 +3,7 @@ package fs
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // ErrCrossDeviceTrash is returned when an entry cannot be moved into the trash
@@ -28,9 +31,11 @@ var ErrCrossDeviceTrash = errors.New("cannot trash across filesystems")
 var ErrUnsafeTrash = errors.New("trash directory is not safe to use")
 
 // TrashRoot returns the XDG trash directory, honouring XDG_DATA_HOME and falling
-// back to ~/.local/share as the spec requires.
+// back to ~/.local/share as the spec requires. A relative XDG_DATA_HOME is
+// ignored, again as the spec requires: a relative value would put the trash
+// under whatever directory the app happened to start in.
 func TrashRoot() (string, error) {
-	if dir := os.Getenv("XDG_DATA_HOME"); dir != "" {
+	if dir := os.Getenv("XDG_DATA_HOME"); filepath.IsAbs(dir) {
 		return filepath.Join(dir, "Trash"), nil
 	}
 	home, err := os.UserHomeDir()
@@ -217,6 +222,12 @@ func deviceOfNearest(path string) (uint64, bool) {
 // info file exists before the payload moves, so a name that is taken is always
 // detected rather than replaced.
 //
+// The trash directories are pinned as descriptors opened without following
+// symlinks (see openSubdirNoFollow) once prepare has created and checked
+// them, and the reservation, the payload check and the payload rename all
+// work relative to those descriptors — so a swap of the trash root, files/
+// or info/ after prepare cannot redirect a deletion into the link target.
+//
 // The record is written into the reserved file after the rename. A rename that
 // has already happened must be reported with the payload's new location even
 // when the record cannot be written: the file is in the trash and the user has
@@ -226,6 +237,21 @@ func trashInto(loc trashLocation, abs string) (string, error) {
 	if err := loc.prepare(); err != nil {
 		return "", err
 	}
+	rootFile, err := openDirNoFollow(loc.root)
+	if err != nil {
+		return "", err
+	}
+	defer rootFile.Close()
+	filesFile, err := openTrashSubdir(rootFile, "files")
+	if err != nil {
+		return "", err
+	}
+	defer filesFile.Close()
+	infoFile, err := openTrashSubdir(rootFile, "info")
+	if err != nil {
+		return "", err
+	}
+	defer infoFile.Close()
 
 	when := time.Now()
 	stored := loc.storedPath(abs)
@@ -233,14 +259,25 @@ func trashInto(loc trashLocation, abs string) (string, error) {
 
 	for attempt := 0; attempt < 10000; attempt++ {
 		candidate := trashName(name, attempt)
+		infoName := candidate + ".trashinfo"
 		infoPath := loc.infoPath(candidate)
 
 		// Creating the info file takes the name. O_EXCL means exactly one
 		// writer can hold it, whether the other writer is another window of
 		// this app, a desktop file manager, or gio.
-		reserved, err := os.OpenFile(infoPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if err != nil && !errors.Is(err, os.ErrExist) {
+		reservedFd, err := unix.Openat(int(infoFile.Fd()), infoName, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC, 0o600)
+		var reserved *os.File
+		if err == nil {
+			reserved = os.NewFile(uintptr(reservedFd), infoPath)
+		} else if !errors.Is(err, os.ErrExist) {
 			return "", err
+		}
+		release := func() {
+			if reserved != nil {
+				reserved.Close()
+				reserved = nil
+			}
+			_ = unix.Unlinkat(int(infoFile.Fd()), infoName, 0)
 		}
 
 		// A name taken by another trasher is a regular file, and the next
@@ -251,45 +288,41 @@ func trashInto(loc trashLocation, abs string) (string, error) {
 		// suffix.
 		damaged := err != nil
 		if damaged {
-			info, lerr := os.Lstat(infoPath)
-			if errors.Is(lerr, os.ErrNotExist) {
+			var st unix.Stat_t
+			statErr := unix.Fstatat(int(infoFile.Fd()), infoName, &st, unix.AT_SYMLINK_NOFOLLOW)
+			if errors.Is(statErr, os.ErrNotExist) {
 				// The other writer gave the name back between the create
 				// and this check; the next attempt may take it.
 				continue
 			}
-			if lerr != nil {
-				return "", lerr
+			if statErr != nil {
+				return "", statErr
 			}
-			if info.Mode().IsRegular() {
+			if st.Mode&unix.S_IFMT == unix.S_IFREG {
 				continue
 			}
 		}
 
 		payload := loc.payloadPath(candidate)
-		if _, err := os.Lstat(payload); err == nil {
+		var payloadStat unix.Stat_t
+		if ferr := unix.Fstatat(int(filesFile.Fd()), candidate, &payloadStat, unix.AT_SYMLINK_NOFOLLOW); ferr == nil {
 			// A payload with no info file, left by an interrupted trash or
 			// by a foreign tool, owns this name. Leave it alone and let the
 			// reservation go, then try the next name.
-			if reserved != nil {
-				reserved.Close()
-				os.Remove(infoPath)
-			}
+			release()
 			continue
-		} else if !errors.Is(err, os.ErrNotExist) {
-			if reserved != nil {
-				reserved.Close()
-				os.Remove(infoPath)
-			}
-			return "", err
+		} else if !errors.Is(ferr, os.ErrNotExist) {
+			release()
+			return "", ferr
 		}
 
 		// A rename is atomic and never follows symlinks, so directory trees
-		// move whole and links are stored rather than followed.
-		if err := os.Rename(abs, payload); err != nil {
-			if reserved != nil {
-				reserved.Close()
-				os.Remove(infoPath)
-			}
+		// move whole and links are stored rather than followed. It is a
+		// no-replace rename into the pinned files directory: a payload name
+		// created between the check above and here is refused (and the next
+		// name tried) instead of replaced.
+		if err := renameNoReplaceAt(unix.AT_FDCWD, abs, int(filesFile.Fd()), candidate); err != nil {
+			release()
 			if errors.Is(err, os.ErrExist) {
 				continue
 			}
@@ -303,7 +336,7 @@ func trashInto(loc trashLocation, abs string) (string, error) {
 			return payload, fmt.Errorf("cannot write %s: it is not a regular file", infoPath)
 		}
 		if err := writeTrashInfo(reserved, stored, when); err != nil {
-			os.Remove(infoPath)
+			_ = unix.Unlinkat(int(infoFile.Fd()), infoName, 0)
 			return payload, err
 		}
 		return payload, nil
@@ -323,19 +356,36 @@ func trashName(name string, attempt int) string {
 	return fmt.Sprintf("%s.%d%s", stem, attempt+1, ext)
 }
 
-// prepare creates the trash's directories. The home trash keeps the layout it
-// has always had; a top-directory trash is checked first, because a directory
-// on a shared mount that is a symlink or belongs to somebody else must not
-// receive the file.
+// prepare creates the trash's directories and checks them, whichever trash
+// it is. A trash directory that is a symlink, belongs to somebody else, or
+// is group- or world-writable must not receive the file: the home trash
+// gets exactly the checks the top-directory trash gets, because a
+// symlinked $XDG_DATA_HOME/Trash otherwise sends deleted files — and their
+// records — into the link's target while reporting success.
+// openTrashSubdir opens a trash subdirectory of an opened trash root,
+// naming a refusal the way checkTrashDir does: a symlink or a non-directory
+// in a subdirectory's place is an unsafe trash, not a bare errno.
+func openTrashSubdir(rootFile *os.File, sub string) (*os.File, error) {
+	f, err := openSubdirNoFollow(rootFile, sub)
+	if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENOTDIR) {
+		return nil, fmt.Errorf("%w: %s is not a trusted directory", ErrUnsafeTrash, sub)
+	}
+	return f, err
+}
+
 func (t trashLocation) prepare() error {
 	if t.topdir == "" {
-		if err := os.MkdirAll(filepath.Join(t.root, "files"), 0o700); err != nil {
+		if err := os.MkdirAll(t.root, 0o700); err != nil {
 			return err
 		}
-		return os.MkdirAll(filepath.Join(t.root, "info"), 0o700)
-	}
-
-	if err := ensureTopdirTrash(t.root); err != nil {
+		info, err := os.Lstat(t.root)
+		if err != nil {
+			return err
+		}
+		if err := checkTrashDir(t.root, info); err != nil {
+			return err
+		}
+	} else if err := ensureTopdirTrash(t.root); err != nil {
 		return err
 	}
 	for _, sub := range []string{"files", "info"} {
@@ -410,7 +460,10 @@ func ensureTopdirTrash(root string) error {
 
 // checkTrashDir refuses a trash directory that is not a directory owned by
 // this user, and never accepts a symlink: a link on a shared mount can point
-// anywhere, and the file would be moved through it.
+// anywhere, and the file would be moved through it. A group- or
+// world-writable trash directory is refused too: anybody who can write
+// there can swap its records and payloads, and the trash's records are
+// exactly as writable as the trash itself.
 func checkTrashDir(path string, info os.FileInfo) error {
 	if info.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("%w: %s is a symlink", ErrUnsafeTrash, path)
@@ -425,12 +478,16 @@ func checkTrashDir(path string, info os.FileInfo) error {
 	if owner != os.Getuid() {
 		return fmt.Errorf("%w: %s is owned by uid %d, not %d", ErrUnsafeTrash, path, owner, os.Getuid())
 	}
+	if perm := info.Mode().Perm(); perm&0o022 != 0 {
+		return fmt.Errorf("%w: %s is group- or world-writable (%04o)", ErrUnsafeTrash, path, perm)
+	}
 	return nil
 }
 
 // ensureTrashSubdir creates files/ or info/ inside a checked trash root, and
-// refuses to use one that exists as a symlink or as something other than a
-// directory.
+// checks the result exactly as the root is checked: a subdirectory that is
+// a symlink, foreign-owned, or group/world-writable is a hole in the trash
+// the same way a bad root is.
 func ensureTrashSubdir(path string) error {
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -442,13 +499,7 @@ func ensureTrashSubdir(path string) error {
 	if err != nil {
 		return err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("%w: %s is a symlink", ErrUnsafeTrash, path)
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("%w: %s is not a directory", ErrUnsafeTrash, path)
-	}
-	return nil
+	return checkTrashDir(path, info)
 }
 
 func fileOwner(info os.FileInfo) (int, bool) {
@@ -464,9 +515,16 @@ func fileOwner(info os.FileInfo) (int, bool) {
 //
 // The payload is found next to the info file, and the original path is read
 // from it: absolute for the home trash, relative to the topdir for a topdir
-// trash. A missing parent directory is created. Nothing that already exists is
-// replaced: a path that has been taken again since the entry was trashed is an
-// error, and the entry stays in the trash.
+// trash. The info file and both trash directories are taken through
+// descriptors opened without following symlinks, the info file must be a
+// regular file this user owns, and the entry name must be a single plain
+// component: the trash's records are as writable as the trash itself, and a
+// crafted record (an info file named "...trashinfo", whose payload name is
+// "..") must never move the trash root or land a payload outside files/.
+// A missing parent directory is created. Nothing that already exists is
+// replaced: the rename refuses a taken destination atomically, so a path
+// taken again since the entry was trashed is an error and the entry stays
+// in the trash.
 func Restore(trashinfoPath string) (string, error) {
 	infoDir := filepath.Dir(trashinfoPath)
 	if filepath.Base(infoDir) != "info" {
@@ -478,8 +536,41 @@ func Restore(trashinfoPath string) (string, error) {
 	}
 	root := filepath.Dir(infoDir)
 	name := strings.TrimSuffix(base, ".trashinfo")
+	if name == "" || name == "." || name == ".." || strings.ContainsRune(name, filepath.Separator) || strings.ContainsRune(name, '/') {
+		return "", fmt.Errorf("restore: unsafe trash entry name %q", name)
+	}
 
-	original, _, err := readTrashInfo(trashinfoPath)
+	// Pin both directories before trusting anything inside them: a swapped
+	// files/ or info/ symlink would otherwise redirect the payload source,
+	// the record, or the record's removal somewhere else entirely.
+	// The trash root itself is checked and pinned first, then info/ and
+	// files/ are opened relative to it: opening the two subdirectories by
+	// path separately would let the root be swapped between the opens, so
+	// the record came from one trash and the payload from another.
+	rootInfo, err := os.Lstat(root)
+	if err != nil {
+		return "", err
+	}
+	if err := checkTrashDir(root, rootInfo); err != nil {
+		return "", err
+	}
+	rootFile, err := openDirNoFollow(root)
+	if err != nil {
+		return "", err
+	}
+	defer rootFile.Close()
+	infoDirFile, err := openTrashSubdir(rootFile, "info")
+	if err != nil {
+		return "", err
+	}
+	defer infoDirFile.Close()
+	filesDirFile, err := openTrashSubdir(rootFile, "files")
+	if err != nil {
+		return "", err
+	}
+	defer filesDirFile.Close()
+
+	original, _, err := readTrashInfoAt(infoDirFile, base)
 	if err != nil {
 		return "", err
 	}
@@ -488,8 +579,8 @@ func Restore(trashinfoPath string) (string, error) {
 		return "", err
 	}
 
-	payload := filepath.Join(root, "files", name)
-	if _, err := os.Lstat(payload); err != nil {
+	var payloadStat unix.Stat_t
+	if err := unix.Fstatat(int(filesDirFile.Fd()), name, &payloadStat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 		return "", fmt.Errorf("restore %s: payload missing: %w", name, err)
 	}
 	if _, err := os.Lstat(target); err == nil {
@@ -501,7 +592,13 @@ func Restore(trashinfoPath string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return "", err
 	}
-	if err := os.Rename(payload, target); err != nil {
+	// From the opened files directory, refusing a taken destination: the
+	// payload taken is the direct child named above, wherever the files
+	// path points by name now.
+	if err := renameNoReplaceAt(int(filesDirFile.Fd()), name, unix.AT_FDCWD, target); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return "", fmt.Errorf("restore %s: %s already exists", name, target)
+		}
 		if isCrossDevice(err) {
 			return "", fmt.Errorf("%w: %s", ErrCrossDeviceTrash, target)
 		}
@@ -510,10 +607,56 @@ func Restore(trashinfoPath string) (string, error) {
 	// The payload is back where it belongs; only now is the record no longer
 	// needed. If removing it fails the entry was restored all the same, so
 	// the path is returned alongside the error.
-	if err := os.Remove(trashinfoPath); err != nil {
+	if err := unix.Unlinkat(int(infoDirFile.Fd()), base, 0); err != nil {
 		return target, err
 	}
 	return target, nil
+}
+
+// trashInfoLimit caps how much of an info file a restore reads. A record is
+// a path and a date; a megabyte is generous, and an uncapped read would let
+// a planted multi-gigabyte info file spend the machine's memory.
+const trashInfoLimit = 1 << 20
+
+// readTrashInfoAt reads the named info file inside an opened info directory,
+// refusing anything that is not a regular file this user owns. It opens
+// without following a final symlink, so a link planted at the info file —
+// pointing the record at some other file the Path would then be read from —
+// is refused rather than read through.
+func readTrashInfoAt(dir *os.File, name string) (string, time.Time, error) {
+	// O_NONBLOCK keeps a FIFO planted at the info path from blocking the
+	// open forever; the regular-file check on the opened file refuses it
+	// (see openSourceNonBlocking for the pattern). A regular file's reads
+	// are unaffected by the flag.
+	fd, err := syscall.Openat(int(dir.Fd()), name, syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, syscall.ELOOP) {
+			return "", time.Time{}, fmt.Errorf("%w: %s is a symlink", ErrUnsafeTrash, name)
+		}
+		return "", time.Time{}, err
+	}
+	f := os.NewFile(uintptr(fd), name)
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return "", time.Time{}, fmt.Errorf("%w: %s is not a regular file", ErrUnsafeTrash, name)
+	}
+	owner, ok := fileOwner(info)
+	if !ok || owner != os.Getuid() {
+		return "", time.Time{}, fmt.Errorf("%w: %s is not owned by uid %d", ErrUnsafeTrash, name, os.Getuid())
+	}
+	data, err := io.ReadAll(io.LimitReader(f, trashInfoLimit+1))
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if len(data) > trashInfoLimit {
+		return "", time.Time{}, fmt.Errorf("%w: %s exceeds the %d-byte limit", ErrUnsafeTrash, name, trashInfoLimit)
+	}
+	return parseTrashInfo(data, name)
 }
 
 // EmptyTrash removes everything from the home trash. The trash directory
@@ -530,38 +673,93 @@ func EmptyTrash() error {
 // at root: the home trash, or the .Trash-<uid> of a topdir. The directory
 // itself is left in place.
 //
-// The files/ and info/ directories are checked rather than guessed at: a
-// symlink in their place would make this walk out of the trash, so it is
-// refused. Entries that are themselves symlinks are removed as links; the walk
-// never follows one.
+// The root is checked and pinned first (see checkTrashDir and
+// openSubdirNoFollow): emptying a symlinked or foreign-owned trash would
+// delete through the link. Entries are removed relative to the opened
+// directories, never by joined path, and a symlink entry is removed as a
+// link — the walk never follows one.
 func EmptyTrashAt(root string) error {
+	rootInfo, err := os.Lstat(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := checkTrashDir(root, rootInfo); err != nil {
+		return err
+	}
+	rootFile, err := openDirNoFollow(root)
+	if err != nil {
+		return err
+	}
+	defer rootFile.Close()
 	for _, sub := range []string{"files", "info"} {
-		dir := filepath.Join(root, sub)
-		info, err := os.Lstat(dir)
+		dirFile, err := openTrashSubdir(rootFile, sub)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return err
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%w: %s is a symlink", ErrUnsafeTrash, dir)
-		}
-		if !info.IsDir() {
-			return fmt.Errorf("%w: %s is not a directory", ErrUnsafeTrash, dir)
-		}
-
-		entries, err := os.ReadDir(dir)
+		err = removeDirEntries(dirFile)
+		dirFile.Close()
 		if err != nil {
 			return err
 		}
-		for _, entry := range entries {
-			if err := os.RemoveAll(filepath.Join(dir, entry.Name())); err != nil {
-				return err
-			}
-		}
 	}
 	return nil
+}
+
+// removeDirEntries removes every entry inside an opened directory, relative
+// to its descriptor, in batches so the listing itself stays bounded.
+func removeDirEntries(dir *os.File) error {
+	return forEachDirEntry(dir, func(entry os.DirEntry) error {
+		return removeEntryAt(int(dir.Fd()), entry.Name())
+	})
+}
+
+// removeEntryAt removes one entry inside dirFd: a directory is emptied
+// through its own descriptor and then removed as a directory, anything else
+// (a regular file or a symlink, removed as a link) is unlinked.
+func removeEntryAt(dirFd int, name string) error {
+	var st unix.Stat_t
+	if err := unix.Fstatat(dirFd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return err
+	}
+	if st.Mode&unix.S_IFMT == unix.S_IFDIR {
+		fd, err := unix.Openat(dirFd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return err
+		}
+		sub := os.NewFile(uintptr(fd), name)
+		err = removeDirEntries(sub)
+		sub.Close()
+		if err != nil {
+			return err
+		}
+		return unix.Unlinkat(dirFd, name, unix.AT_REMOVEDIR)
+	}
+	return unix.Unlinkat(dirFd, name, 0)
+}
+
+// forEachDirEntry calls fn for each entry in dir, reading the directory in
+// batches so a huge directory is not materialised whole to be walked.
+func forEachDirEntry(dir *os.File, fn func(os.DirEntry) error) error {
+	for {
+		batch, err := dir.ReadDir(1024)
+		for _, entry := range batch {
+			if ferr := fn(entry); ferr != nil {
+				return ferr
+			}
+		}
+		if errors.Is(err, io.EOF) || len(batch) == 0 {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
 }
 
 // ListTrash lists what is in the home trash, newest first.
@@ -575,15 +773,56 @@ func ListTrash() ([]TrashEntry, error) {
 
 // ListTrashAt lists the restorable entries in the trash rooted at root, newest
 // first. An entry is restorable when its info file parses and its payload is
-// still there; orphaned payloads and damaged or foreign info files are skipped
-// rather than reported as something Restore would fail on. A trash that does
-// not exist lists as empty.
+// still there (when files/ can be opened safely enough to tell); orphaned
+// payloads and damaged or foreign info files are skipped rather than
+// reported as something Restore would fail on. A trash that does not exist
+// lists as empty.
+//
+// The root is checked and pinned first, as in EmptyTrashAt: a symlinked or
+// foreign-owned trash root is refused outright rather than listed through.
 func ListTrashAt(root string) ([]TrashEntry, error) {
-	infoDir := filepath.Join(root, "info")
-	entries, err := os.ReadDir(infoDir)
+	rootInfo, err := os.Lstat(root)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
+	if err != nil {
+		return nil, err
+	}
+	if err := checkTrashDir(root, rootInfo); err != nil {
+		return nil, err
+	}
+	rootFile, err := openDirNoFollow(root)
+	if err != nil {
+		return nil, err
+	}
+	defer rootFile.Close()
+	infoFile, err := openTrashSubdir(rootFile, "info")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer infoFile.Close()
+	// A files/ that cannot be opened safely (missing, symlinked, not a
+	// directory) makes payload existence unverifiable, not the listing
+	// itself an error: entries are still listed from their records, and
+	// Restore/EmptyTrash refuse the trash outright when they reach it. The
+	// quit flow relies on this — it asks about emptying, then reports the
+	// refusal — so listing must not hard-fail on the subdir.
+	filesFile, err := openTrashSubdir(rootFile, "files")
+	if err != nil {
+		filesFile = nil
+	}
+	if filesFile != nil {
+		defer filesFile.Close()
+	}
+
+	var entries []os.DirEntry
+	err = forEachDirEntry(infoFile, func(entry os.DirEntry) error {
+		entries = append(entries, entry)
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -595,8 +834,7 @@ func ListTrashAt(root string) ([]TrashEntry, error) {
 		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".trashinfo") {
 			continue
 		}
-		infoPath := filepath.Join(infoDir, entry.Name())
-		original, deleted, err := readTrashInfo(infoPath)
+		original, deleted, err := readTrashInfoAt(infoFile, entry.Name())
 		if err != nil {
 			continue
 		}
@@ -605,16 +843,18 @@ func ListTrashAt(root string) ([]TrashEntry, error) {
 			continue
 		}
 		name := strings.TrimSuffix(entry.Name(), ".trashinfo")
-		payload := filepath.Join(root, "files", name)
-		if _, err := os.Lstat(payload); err != nil {
-			continue
+		if filesFile != nil {
+			var st unix.Stat_t
+			if err := unix.Fstatat(int(filesFile.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+				continue
+			}
 		}
 		list = append(list, TrashEntry{
 			Name:        name,
 			Path:        path,
 			DeletedAt:   deleted,
-			PayloadPath: payload,
-			InfoPath:    infoPath,
+			PayloadPath: filepath.Join(root, "files", name),
+			InfoPath:    filepath.Join(root, "info", entry.Name()),
 		})
 	}
 
@@ -629,14 +869,9 @@ func ListTrashAt(root string) ([]TrashEntry, error) {
 	return list, nil
 }
 
-// readTrashInfo reads the Path and DeletionDate out of an info file. The path
-// is returned still encoded; the caller decides what it is relative to.
-func readTrashInfo(infoPath string) (string, time.Time, error) {
-	data, err := os.ReadFile(infoPath)
-	if err != nil {
-		return "", time.Time{}, err
-	}
-
+// parseTrashInfo parses the Path and DeletionDate out of info file bytes.
+// infoPath names the file in errors.
+func parseTrashInfo(data []byte, infoPath string) (string, time.Time, error) {
 	var (
 		raw       string
 		foundPath bool
@@ -688,19 +923,30 @@ func originalPath(root, stored string) (string, error) {
 		if !filepath.IsAbs(stored) {
 			return "", fmt.Errorf("trash info path %q is not absolute", stored)
 		}
-		return filepath.Clean(stored), nil
+		target := filepath.Clean(stored)
+		if target == "/" {
+			return "", fmt.Errorf("trash info path %q is the filesystem root", stored)
+		}
+		return target, nil
 	}
 
 	if filepath.IsAbs(stored) {
 		if !within(topdir, stored) {
 			return "", fmt.Errorf("trash info path %q is outside %s", stored, topdir)
 		}
-		return filepath.Clean(stored), nil
+		target := filepath.Clean(stored)
+		if target == "/" {
+			return "", fmt.Errorf("trash info path %q is the filesystem root", stored)
+		}
+		return target, nil
 	}
 
 	target := filepath.Join(topdir, stored)
 	if !within(topdir, target) {
 		return "", fmt.Errorf("trash info path %q escapes %s", stored, topdir)
+	}
+	if target == "/" {
+		return "", fmt.Errorf("trash info path %q is the filesystem root", stored)
 	}
 	return target, nil
 }

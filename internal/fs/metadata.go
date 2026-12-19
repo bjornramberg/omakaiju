@@ -6,6 +6,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
 // MetaWarning reports metadata a copy could not carry.
@@ -167,6 +169,18 @@ func openDirNoFollow(path string) (*os.File, error) {
 		return nil, err
 	}
 	return os.NewFile(uintptr(fd), path), nil
+}
+
+// openSubdirNoFollow opens the named subdirectory of an already-opened
+// directory without following a symlink at its final component, so a
+// directory tree can be pinned level by level from one verified root and
+// worked relative to those descriptors thereafter.
+func openSubdirNoFollow(dir *os.File, name string) (*os.File, error) {
+	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), name), nil
 }
 
 // setDirMode applies mode to the directory at path, through a descriptor
