@@ -213,9 +213,27 @@ func (m Model) openTarget(hit ui.Hit) (tea.Model, tea.Cmd) {
 	return m.startOpen(entry)
 }
 
-// wheelPane scrolls the listing under the pointer by one notch. It never
-// changes the focused pane: the wheel is for reading ahead in the other pane
-// without leaving the one being worked in.
+// previewRect reports where the preview panel is drawn, from the same Layout
+// that composes the frame. It mirrors PaneRects: the right column starts after
+// the panes, at the main area's first row, and is as tall as PreviewHeight
+// (which leaves room for the debug pane underneath when it shares the column).
+//
+// false means the preview has no column this frame: it is hidden or has
+// yielded its share to the file panes.
+func previewRect(layout ui.Layout) (x, y, width, height int, ok bool) {
+	if layout.TooSmall() || !layout.PreviewVisible() {
+		return 0, 0, 0, 0, false
+	}
+	x = 2 * layout.PaneWidth()
+	if layout.PanesStacked && layout.CanStack() {
+		x = layout.PaneWidth()
+	}
+	return x, layout.TopBarHeight(), layout.PreviewWidth(), layout.PreviewHeight(), true
+}
+
+// wheelPane scrolls the preview under the pointer, or the listing under it by
+// one notch. It never changes the focused pane: the wheel is for reading ahead
+// in the other pane or the preview without leaving the one being worked in.
 func (m Model) wheelPane(x, y int, button tea.MouseButton) (tea.Model, tea.Cmd) {
 	delta := 0
 	switch button {
@@ -229,6 +247,14 @@ func (m Model) wheelPane(x, y int, button tea.MouseButton) (tea.Model, tea.Cmd) 
 	}
 
 	layout := m.layout()
+	// The preview is not one of the panes, so HitPane reports it as outside
+	// both. Check its rectangle first: the wheel over the preview scrolls the
+	// text without touching the listing cursors or the focus.
+	if px, py, pw, ph, ok := previewRect(layout); ok &&
+		x >= px && x < px+pw && y >= py && y < py+ph {
+		m.scrollPreview(delta)
+		return m, nil
+	}
 	hit, ok := layout.HitPane(m.paneViews(layout), x, y)
 	if !ok {
 		return m, nil

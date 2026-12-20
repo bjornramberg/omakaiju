@@ -160,3 +160,74 @@ func TestDefaultFlagRunsAndExitsCleanly(t *testing.T) {
 		t.Errorf("a no answer did not give the way to change it later: %q", stdout.String())
 	}
 }
+
+// The start directory is the first positional argument; flags are skipped so
+// the setup flags cannot be mistaken for a directory.
+func TestStartDirArgPicksTheFirstPositionalArgument(t *testing.T) {
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{nil, ""},
+		{[]string{"--default", "--yes"}, ""},
+		{[]string{"--unknown", "/tmp/place"}, "/tmp/place"},
+		{[]string{"/first", "/second"}, "/first"},
+		{[]string{"", "-v", "/later"}, "/later"},
+	}
+	for _, tc := range cases {
+		if got := startDirArg(tc.args); got != tc.want {
+			t.Errorf("startDirArg(%q) = %q, want %q", tc.args, got, tc.want)
+		}
+	}
+}
+
+// A start directory must exist and be a directory; an empty argument keeps
+// the default. The error is a plain line with no trailing punctuation.
+func TestValidateStartDir(t *testing.T) {
+	dir := t.TempDir()
+	if err := validateStartDir(dir); err != nil {
+		t.Errorf("existing directory refused: %v", err)
+	}
+	if err := validateStartDir(""); err != nil {
+		t.Errorf("empty start dir refused: %v", err)
+	}
+
+	file := filepath.Join(dir, "not-a-dir")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateStartDir(file); err == nil {
+		t.Error("a regular file was accepted as a start directory")
+	} else if strings.HasSuffix(err.Error(), ".") {
+		t.Errorf("error string ends with punctuation: %q", err.Error())
+	}
+	if err := validateStartDir(filepath.Join(dir, "missing")); err == nil {
+		t.Error("a missing path was accepted as a start directory")
+	}
+}
+
+// OMAKAIJU_PRINT_DIR_ON_EXIT gates the final-directory output on stdout and
+// follows the same bool-ish parsing convention as the other OMAKAIJU_ switches.
+func TestPrintDirOnExitFromEnv(t *testing.T) {
+	cases := []struct {
+		value string
+		want  bool
+	}{
+		{"", false},
+		{"1", true},
+		{"true", true},
+		{"TRUE", true},
+		{"0", false},
+		{"false", false},
+		{"yes", true},
+		{"off", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.value, func(t *testing.T) {
+			t.Setenv(printDirEnv, tc.value)
+			if got := printDirOnExit(); got != tc.want {
+				t.Errorf("printDirOnExit() with %s=%q = %v, want %v", printDirEnv, tc.value, got, tc.want)
+			}
+		})
+	}
+}

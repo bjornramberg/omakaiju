@@ -37,7 +37,8 @@ The mouse works, and it is on by default:
   file is opened with the desktop handler, and the `..` row goes to the
   directory above.
 * **Wheel** over a pane scrolls it three rows a notch, and never moves the
-  focus away from the pane you are working in.
+  focus away from the pane you are working in. Over the preview it scrolls the
+  preview's text instead, without moving the listing or changing focus.
 * **Drag** a row onto the other pane to move that entry into the directory the
   other pane shows. Hold **Ctrl** (or **Alt**) while dropping to copy it
   instead. The target pane tints its header while the pointer is over it, and
@@ -62,6 +63,35 @@ A terminal in mouse-reporting mode stops doing its own drag-to-select, and
 the preview pane is exactly the text people want to copy. `OMAKAIJU_NO_MOUSE=1`
 gives the pointer back to the terminal; `OMAKAIJU_MOUSE=0` does the same for
 shells carrying the older name.
+
+### Preview scrolling
+
+A text preview longer than its panel can be scrolled with `alt+up` and
+`alt+down`, or with the wheel over the preview. The footer names the page on
+screen (`lines 1-16 of 60`); a file cut short by the preview limit is marked
+`lines 1-16 of 60+ (file cut short)`. Scrolling stops at the last full page,
+and moving to another file starts the preview at the top again.
+
+### Hidden files
+
+Entries whose names begin with a dot are shown by default. `OMAKAIJU_HIDE_DOTFILES=1`
+starts with them hidden, and `alt+h` toggles them on and off for the session.
+Hiding is view-only: the filter composes with it, and hidden entries come back
+when the toggle is pressed again.
+
+### Starting directory and return path
+
+`omakaiju [directory]` opens the first positional argument in the active pane;
+the other pane stays in the current working directory. The directory must exist
+and be a directory, or omakaiju reports the error and exits before starting the
+TUI.
+
+With `OMAKAIJU_PRINT_DIR_ON_EXIT=1`, a normal quit prints the active pane's
+final directory path alone on stdout. That makes it usable from a shell:
+
+```bash
+cd "$(OMAKAIJU_PRINT_DIR_ON_EXIT=1 omakaiju)"
+```
 
 ---
 

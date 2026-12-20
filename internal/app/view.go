@@ -164,10 +164,14 @@ func (m Model) view() tea.View {
 		previewWidth := layout.PreviewWidth()
 		previewHeight := layout.PreviewHeight()
 
+		// The offset is clamped against the content and height the frame draws
+		// with, so a shrunk file or a resized panel still shows a full page.
+		previewOffset := m.clampedPreviewScroll()
+
 		// An unchanged preview is not redrawn. Measuring a styled line is
 		// expensive, and the frame rate is wasted work when nothing about
 		// the preview changed.
-		if cached, ok := m.previewRender.get(m.previewPath, m.previewVersion, previewWidth, previewHeight); ok {
+		if cached, ok := m.previewRender.get(m.previewPath, m.previewVersion, previewWidth, previewHeight, previewOffset); ok {
 			previewRendered = cached
 		} else {
 			preview := ui.NewPreview(previewWidth, previewHeight, m.theme)
@@ -175,15 +179,15 @@ func (m Model) view() tea.View {
 
 			switch {
 			case m.previewPath == "":
-				previewRendered = preview.RenderContent(ui.Content{Kind: ui.KindEmpty})
+				previewRendered = preview.RenderContentScrolled(ui.Content{Kind: ui.KindEmpty}, previewOffset)
 			case m.previewCachePath == m.previewPath:
-				previewRendered = preview.RenderContent(m.previewContent)
+				previewRendered = preview.RenderContentScrolled(m.previewContent, previewOffset)
 			default:
 				// The preview for this file is still being gathered. The panel
 				// says so rather than showing the previous file's contents.
-				previewRendered = preview.RenderContent(ui.Content{Kind: ui.KindLoading})
+				previewRendered = preview.RenderContentScrolled(ui.Content{Kind: ui.KindLoading}, previewOffset)
 			}
-			m.previewRender.put(m.previewPath, m.previewVersion, previewWidth, previewHeight, previewRendered)
+			m.previewRender.put(m.previewPath, m.previewVersion, previewWidth, previewHeight, previewOffset, previewRendered)
 		}
 	}
 

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"os"
 	"path/filepath"
 	"runtime"
 
@@ -155,6 +156,14 @@ func (m Model) handleFuzzyKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		if m.fuzzyCursor < len(m.fuzzyResults) {
 			selected := m.fuzzyResults[m.fuzzyCursor]
+			// A directory result is entered, the same way Enter on a
+			// directory row is: the pane moves into it instead of landing
+			// the cursor in its parent. os.Stat follows a symlink so a link
+			// to a directory enters it too, matching ReadDir's IsDir.
+			if info, err := os.Stat(selected); err == nil && info.IsDir() {
+				m.clearFuzzy()
+				return m, m.beginLoad(m.activePane, selected)
+			}
 			dir := filepath.Dir(selected)
 			// Land the cursor on the result, not on the top of its
 			// directory. The listing load commits the path; the restore

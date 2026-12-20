@@ -139,23 +139,18 @@ trashes still needs mount-table discovery in fs.)
 * **Open a file in an editor or a pager** (medium). On a machine with no
   desktop handler there is currently no way to read or edit a file.
 * **Directory history: back and forward** (medium).
-* **The fuzzy finder should find directories** (small; the walk skips them
   deliberately today).
-* **Sorting by date and by kind** (small to medium; name and size exist).
-* **A preview that scrolls** (small to medium).
   clipboard (small).
   trash view works; the home trash has a quit-time prompt today).
 * **Bookmarks and places** (small).
 * **A properties overlay** — owner, group, inode, link target (small to
   medium).
 * **Changing permissions, and creating a symlink** (small).
-* **A way to hide dotfiles** (small), and remembering the panes, sort and
   flags between runs — that last one needs the config decision below.
 * **Mounts, and unmounting a removable disk** (medium).
 * **A configuration file, and a way to restore the last session** (small to
   medium; the project prefers environment variables for small settings, so a
   configuration file is a decision rather than an oversight).
-* **A starting directory, and returning to the shell's directory on exit**
   (small).
 * **A command line** (medium; the project has decided against a general
   command line, so this is a decision to revisit).
@@ -183,9 +178,11 @@ trashes still needs mount-table discovery in fs.)
    paste naming its source, plus marked-row/exec/hostname polish and the
    root design document removed. The interface section above is now empty
    of outstanding items.
-5. **Features, cheapest first.** Trash restore UI, marked-set copy, mark
-   bulk actions, fuzzy finds directories, hide-dotfiles toggle, sort by
-   date/kind, scrolling preview, editor/pager opening, properties overlay,
-   chmod/symlink, then the larger items (history, bookmarks, config/session,
-   search, mounts) and the two open decisions (config file, command line).
-   Archive formats and extraction ride along in #79.
+5. **Features, cheapest first.** Done: trash restore UI, marked-set copy,
+   mark bulk actions (batch-10); fuzzy finds directories, sort by date/kind,
+   hide-dotfiles toggle, scrolling preview, starting directory and
+   print-dir-on-exit (batch-11). Remaining: editor/pager opening,
+   properties overlay, chmod/symlink, then the larger items (history,
+   bookmarks, config/session, search, mounts) and the two open decisions
+   (config file, command line). Archive formats and extraction ride
+   along in #79/#95.
