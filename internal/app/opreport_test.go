@@ -134,7 +134,7 @@ func TestBatchPartialFailureReportsCountsAndNames(t *testing.T) {
 		{name: "gone.txt", src: gone, dst: filepath.Join(dstDir, "gone.txt")},
 	}
 
-	msg, ok := singleMsg(t, batchOpCmd("moved", items, 0, nil, nil, strictMove)).(fileOpMsg)
+	msg, ok := singleMsg(t, batchOpCmd("moved", "", items, 0, nil, nil, strictMove)).(fileOpMsg)
 	if !ok {
 		t.Fatal("batchOpCmd should report a fileOpMsg")
 	}
@@ -191,7 +191,7 @@ func TestBatchResultIsIndependentOfOrder(t *testing.T) {
 			items = append(items, opItem{name: name, src: src, dst: filepath.Join(dstDir, name)})
 		}
 
-		msg, ok := singleMsg(t, batchOpCmd("moved", items, 0, nil, nil, strictMove)).(fileOpMsg)
+		msg, ok := singleMsg(t, batchOpCmd("moved", "", items, 0, nil, nil, strictMove)).(fileOpMsg)
 		if !ok {
 			t.Fatal("batchOpCmd should report a fileOpMsg")
 		}
@@ -244,8 +244,8 @@ func TestPasteDoesNotClaimSuccessBeforeMovesRun(t *testing.T) {
 
 	m = runTransfer(t, m, cmd)
 
-	if m.opResult != "moved 2 file(s)" {
-		t.Errorf("opResult = %q, want %q after completion", m.opResult, "moved 2 file(s)")
+	if m.opResult != "moved 2 file(s) (from marks)" {
+		t.Errorf("opResult = %q, want %q after completion", m.opResult, "moved 2 file(s) (from marks)")
 	}
 	if m.opErr != nil {
 		t.Errorf("opErr = %v, want nil after a successful batch", m.opErr)
@@ -378,6 +378,20 @@ func TestOperationResultText(t *testing.T) {
 			name: "pasted all",
 			msg:  fileOpMsg{verb: "pasted", succeeded: 2},
 			want: "pasted 2 file(s)",
+		},
+		{
+			name: "marked paste names its source",
+			msg:  fileOpMsg{verb: "moved", succeeded: 2, source: pasteSourceMarks},
+			want: "moved 2 file(s) (from marks)",
+		},
+		{
+			name: "clipboard paste failure names its source",
+			msg: fileOpMsg{
+				verb:     "copied",
+				failures: []opFailure{{name: "alpha.txt", err: permissionDenied("alpha.txt")}},
+				source:   pasteSourceClipboard,
+			},
+			want: "failed 1: alpha.txt (permission denied) (from clipboard)",
 		},
 		{
 			name: "partial failure",
@@ -577,6 +591,9 @@ func TestFailedSameFileMoveKeepsMarkAndReportsError(t *testing.T) {
 	if !strings.Contains(got, "alpha.txt") {
 		t.Errorf("opErr = %q, want the failing file named", got)
 	}
+	if !strings.Contains(got, "(from marks)") {
+		t.Errorf("opErr = %q, want the paste source named", got)
+	}
 
 	key := filepath.Join(src, "alpha.txt")
 	if _, ok := m.marked[key]; !ok {
@@ -614,7 +631,7 @@ func TestPartialBatchRestoresOnlyFailedMarks(t *testing.T) {
 		{name: "gone.txt", src: gone, dst: filepath.Join(dstDir, "gone.txt")},
 	}
 
-	msg, ok := singleMsg(t, batchOpCmd("moved", items, 0, marks, nil, strictMove)).(fileOpMsg)
+	msg, ok := singleMsg(t, batchOpCmd("moved", "", items, 0, marks, nil, strictMove)).(fileOpMsg)
 	if !ok {
 		t.Fatal("batchOpCmd should report a fileOpMsg")
 	}
@@ -653,6 +670,9 @@ func TestFailedPasteReArmsClipboard(t *testing.T) {
 
 	if m.opErr == nil {
 		t.Fatal("pasting a file onto itself should report an error")
+	}
+	if !strings.Contains(m.opErr.Error(), "(from clipboard)") {
+		t.Errorf("opErr = %q, want the paste source named", m.opErr)
 	}
 	if !m.clipboardOn {
 		t.Error("a failed paste should re-arm the clipboard")
@@ -706,6 +726,9 @@ func TestFailedLargeCopyReArmsClipboard(t *testing.T) {
 
 	if m.opErr == nil {
 		t.Fatal("a failed copy should report an error")
+	}
+	if !strings.Contains(m.opErr.Error(), "(from clipboard)") {
+		t.Errorf("opErr = %q, want the paste source named", m.opErr)
 	}
 	if !m.clipboardOn {
 		t.Error("a failed copy should re-arm the clipboard")
@@ -887,8 +910,8 @@ func TestCancelReArmsClipboard(t *testing.T) {
 	updated, _ = m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEscape}))
 	m = updated.(Model)
 
-	if m.opResult != "copy cancelled" {
-		t.Errorf("opResult = %q, want %q", m.opResult, "copy cancelled")
+	if m.opResult != "copy cancelled (from clipboard)" {
+		t.Errorf("opResult = %q, want %q", m.opResult, "copy cancelled (from clipboard)")
 	}
 	if !m.clipboardOn {
 		t.Error("a cancelled paste should re-arm the clipboard")

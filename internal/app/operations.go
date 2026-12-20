@@ -73,9 +73,10 @@ func warnErrors(warns []fs.MetaWarning) []error {
 }
 
 // recordOpResult stores the outcome of a file operation. A failure goes into
-// opErr, which the bottom bar shows and only a keypress clears; a success goes
-// into opResult. Both live apart from loadErr so neither the pane reload that
-// follows an operation nor a later listing failure can erase the other.
+// opErr, which the bottom bar shows until a new operation starts or a later
+// result succeeds; a success goes into opResult and clears opErr. Both live
+// apart from loadErr so neither the pane reload that follows an operation nor
+// a later listing failure can erase the other.
 func (m *Model) recordOpResult(msg fileOpMsg) {
 	m.opResult = ""
 	// Any result ends the copy lifecycle, including a copier that never
@@ -85,6 +86,7 @@ func (m *Model) recordOpResult(msg fileOpMsg) {
 	m.copyClipboard = nil
 	m.copyFiles = 0
 	m.copyReplaced = 0
+	m.copySource = ""
 	if len(msg.failures) > 0 {
 		m.restoreSelection(msg)
 		m.opErr = errors.New(msg.result())
@@ -201,6 +203,9 @@ func (m Model) onParentRow(pane int) bool {
 }
 
 func (m Model) handleYank() (tea.Model, tea.Cmd) {
+	if m.refuseWhileLoading(m.activePane) {
+		return m, nil
+	}
 	if m.onParentRow(m.activePane) {
 		m.opResult = "the parent directory cannot be copied"
 		return m, nil
@@ -224,6 +229,9 @@ func (m Model) handleYank() (tea.Model, tea.Cmd) {
 // an already-marked entry unmarks it, so several files or folders can be staged
 // before moving them into the pane under the cursor with Shift+V.
 func (m Model) handleMove() (tea.Model, tea.Cmd) {
+	if m.refuseWhileLoading(m.activePane) {
+		return m, nil
+	}
 	if m.onParentRow(m.activePane) {
 		m.opResult = "the parent directory cannot be marked"
 		return m, nil
@@ -256,6 +264,9 @@ func (m Model) handleMove() (tea.Model, tea.Cmd) {
 }
 
 func (m Model) handleDelete() (tea.Model, tea.Cmd) {
+	if m.refuseWhileLoading(m.activePane) {
+		return m, nil
+	}
 	if m.onParentRow(m.activePane) {
 		m.opResult = "the parent directory cannot be deleted"
 		return m, nil
@@ -346,6 +357,9 @@ func deleteProgress(verb string, targets []fs.Entry) string {
 // entry under the cursor" is how a menu and a key come to disagree about
 // whether the parent row is an entry, or about what a file is opened with.
 func (m Model) openCursorEntry() (tea.Model, tea.Cmd) {
+	if m.refuseWhileLoading(m.activePane) {
+		return m, nil
+	}
 	if m.onParentRow(m.activePane) {
 		return m.goToParent(m.activePane)
 	}
@@ -355,9 +369,16 @@ func (m Model) openCursorEntry() (tea.Model, tea.Cmd) {
 		return m, m.beginLoad(m.activePane, files[cursor].Path)
 	}
 	if cursor >= 0 && cursor < len(files) {
-		return m, openCmd(files[cursor].Path, files[cursor].Name)
+		return m.startOpen(files[cursor])
 	}
 	return m, nil
+}
+
+// startOpen hands a file to the desktop handler. Starting the open clears any
+// previous operation error; the open's own result arrives as openMsg.
+func (m Model) startOpen(entry fs.Entry) (tea.Model, tea.Cmd) {
+	m.opErr = nil
+	return m, openCmd(entry.Path, entry.Name)
 }
 
 // startRename opens the rename prompt on the entry under the cursor.
@@ -368,6 +389,9 @@ func (m Model) openCursorEntry() (tea.Model, tea.Cmd) {
 // refusal beside the prompt is what makes both the rename key and the menu's
 // Rename item safe without either of them repeating the rule.
 func (m Model) startRename() (tea.Model, tea.Cmd) {
+	if m.refuseWhileLoading(m.activePane) {
+		return m, nil
+	}
 	files := m.visibleFiles(m.activePane)
 	cursor := m.rawCursor(m.activePane)
 	if cursor < 0 || cursor >= len(files) {
@@ -386,6 +410,9 @@ func (m Model) startRename() (tea.Model, tea.Cmd) {
 // pane's directory. It is the body the new-file key runs, shared with the
 // menu so the prompt is reached the same way from either.
 func (m Model) startAddFile() (tea.Model, tea.Cmd) {
+	if m.refuseWhileLoading(m.activePane) {
+		return m, nil
+	}
 	m.mode = inputAdd
 	m.inputBuf = ""
 	return m, nil
@@ -394,6 +421,9 @@ func (m Model) startAddFile() (tea.Model, tea.Cmd) {
 // startAddDir opens the prompt that creates a directory in the active pane's
 // directory, shared with the menu's New directory item.
 func (m Model) startAddDir() (tea.Model, tea.Cmd) {
+	if m.refuseWhileLoading(m.activePane) {
+		return m, nil
+	}
 	m.mode = inputAddDir
 	m.inputBuf = ""
 	return m, nil
@@ -418,6 +448,7 @@ func (m Model) handleConfirmDelete(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		targets := m.deleteTargets
 		m.deleteTargets = nil
 		marks := m.takeDeleteTargets(targets)
+		m.opErr = nil
 		m.opResult = deleteProgress("trashing", targets)
 		return m, trashCmd(targets, marks)
 	case "p", "P", "f", "F", "d", "D":
@@ -448,6 +479,7 @@ func (m Model) handleConfirmPermanentDelete(msg tea.KeyMsg) (tea.Model, tea.Cmd)
 		targets := m.permanentTargets
 		m.permanentTargets = nil
 		marks := m.takeDeleteTargets(targets)
+		m.opErr = nil
 		m.opResult = deleteProgress("deleting", targets)
 		return m, deleteCmd(targets, marks)
 	case "n", "N", "esc", "enter":

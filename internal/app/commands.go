@@ -38,9 +38,9 @@ func loadDirModeCmd(pane int, path string, preserve bool) tea.Cmd {
 // marks and clipboard are the selection the batch consumes. They ride along on
 // the result so a failure can restore what the user would otherwise have to
 // select again.
-func batchOpCmd(verb string, items []opItem, skipped int, marks map[string]fs.Entry, clipboard *Clipboard, op func(src, dst string) error) tea.Cmd {
+func batchOpCmd(verb, source string, items []opItem, skipped int, marks map[string]fs.Entry, clipboard *Clipboard, op func(src, dst string) error) tea.Cmd {
 	return safeCmd(verb, func() tea.Msg {
-		msg := fileOpMsg{verb: verb, skipped: skipped, marks: marks, clipboard: clipboard}
+		msg := fileOpMsg{verb: verb, source: source, skipped: skipped, marks: marks, clipboard: clipboard}
 		for _, item := range items {
 			if err := op(item.src, item.dst); err != nil {
 				msg.failures = append(msg.failures, opFailure{name: item.name, path: item.src, err: err})
@@ -59,13 +59,13 @@ const copyProgressThreshold = 1 << 20
 
 // startCopyCmd builds the copier and performs the first step. clipboard is the
 // paste selection the copy consumed, restored if the job cannot start.
-func startCopyCmd(srcs []string, dstDir string, gen int, clipboard *Clipboard, skipped, replaced int) tea.Cmd {
+func startCopyCmd(srcs []string, dstDir string, gen int, clipboard *Clipboard, skipped, replaced int, source string) tea.Cmd {
 	return safeCmd("copy-start", func() tea.Msg {
 		copier, err := fs.NewCopier(srcs, dstDir)
 		if err != nil {
 			// Nothing was copied. Name each source so the failure reads
 			// like any other aggregate result.
-			msg := fileOpMsg{verb: "copied", clipboard: clipboard, skipped: skipped, replaced: replaced}
+			msg := fileOpMsg{verb: "copied", source: source, clipboard: clipboard, skipped: skipped, replaced: replaced}
 			for _, src := range srcs {
 				msg.failures = append(msg.failures, opFailure{name: filepath.Base(src), path: src, err: err})
 			}
@@ -85,11 +85,11 @@ func startCopyCmd(srcs []string, dstDir string, gen int, clipboard *Clipboard, s
 //
 // The marks ride along on the result so a move that fails can put the
 // selection back the way it was.
-func startMoveCmd(srcs []string, dstDir string, gen int, marks map[string]fs.Entry, skipped int) tea.Cmd {
+func startMoveCmd(srcs []string, dstDir string, gen int, marks map[string]fs.Entry, skipped int, source string) tea.Cmd {
 	return safeCmd("move-start", func() tea.Msg {
 		copier, err := fs.NewMover(srcs, dstDir)
 		if err != nil {
-			msg := fileOpMsg{verb: "moved", skipped: skipped, marks: marks}
+			msg := fileOpMsg{verb: "moved", source: source, skipped: skipped, marks: marks}
 			for _, src := range srcs {
 				msg.failures = append(msg.failures, opFailure{name: filepath.Base(src), path: src, err: err})
 			}

@@ -112,19 +112,14 @@ security findings are #101–#111, extraction is #95.
   (The confirm prompt already truncates with an ellipsis; errors do not.)
   more rows than the minimum allows, so the app looks like an empty
   directory.
-* `Shift+E` gives no acknowledgement, so on a slow disk it looks like a hang.
-* A refresh, a listing and an operation can disagree: after moving into a
   slow directory, the old directory's rows are still on screen and an
   operation acts on it.
-* Messages are cleared by the next key press, so a failure being read
   disappears.
   first-minute snippet does not match what the bar draws.
   excluding the debug pane (`Shift+B`) from it.
   space-jump "wraps" when it restarts the scan instead.
-* The marked rows use an ASCII `*` while the focused pane uses `▸`; an
   executable looks like any other file even though an exec icon exists; the
   hostname in the top bar reads as a stray word.
-* The design document at the repository root is scratch that describes a
   program that does not exist (tabs, resizable panes, graphics previews, git
   badges, an old keymap). `docs/` is canonical now; the root file should be
   deleted or replaced with a pointer.
@@ -149,7 +144,6 @@ page/home/end navigation and mouse support are done.)
   deliberately today).
 * **Sorting by date and by kind** (small to medium; name and size exist).
 * **A preview that scrolls** (small to medium).
-* **The paste should say which source it is using** — marks or the yank
   clipboard (small).
 * **Emptying every filesystem's trash from the interface** (small once the
   trash view works; the home trash has a quit-time prompt today).
@@ -186,9 +180,11 @@ page/home/end navigation and mouse support are done.)
    (#106, #107, #108). Copy queue/per-entry failures, the move
    source check and the crash sweep with orphan trash listing
    done in batch-7.
-4. **Interface honesty.** `Shift+E` acknowledgement, persistent errors,
-   operations held or redirected while a listing is in flight, paste naming
-   its source.
+4. **Interface honesty.** Done in batch-9: `Shift+E` acknowledgement,
+   persistent errors, operations refused while a listing is in flight,
+   paste naming its source, plus marked-row/exec/hostname polish and the
+   root design document removed. The interface section above is now empty
+   of outstanding items.
 5. **Features, cheapest first.** Trash restore UI, marked-set copy, mark
    bulk actions, fuzzy finds directories, hide-dotfiles toggle, sort by
    date/kind, scrolling preview, editor/pager opening, properties overlay,

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"path/filepath"
 
 	"github.com/bjornramberg/omakaiju/internal/fs"
@@ -80,6 +81,36 @@ func (m *Model) setPending(pane int, path string) {
 	} else {
 		m.rightPending = path
 	}
+}
+
+// paneLoading reports whether the pane is still waiting for a listing it
+// asked for. While it is, the rows on screen belong to the directory the
+// pane is leaving, so an action that reads them would act on the wrong
+// entries.
+func (m Model) paneLoading(pane int) bool {
+	if pane == 0 {
+		return m.leftPending != ""
+	}
+	return m.rightPending != ""
+}
+
+// refuseWhileLoading records "still loading" and reports true when the pane
+// has a load in flight. Every action that would act on the pane's displayed
+// entries calls this first, so the refusal is shared instead of repeated per
+// key. It sets opErr rather than opResult because the action was refused, not
+// performed.
+func (m *Model) refuseWhileLoading(pane int) bool {
+	if !m.paneLoading(pane) {
+		return false
+	}
+	m.opErr = fmt.Errorf("still loading %s...", m.targetPath(pane))
+	return true
+}
+
+// refreshNotice is the status line shown while an explicit refresh is in
+// flight. The listing receipt clears it once it lands.
+func refreshNotice(dir string) string {
+	return "refreshing " + dir + "..."
 }
 
 // beginLoad records the path a pane is heading to and dispatches the load.

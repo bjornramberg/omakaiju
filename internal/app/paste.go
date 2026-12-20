@@ -39,6 +39,9 @@ type pastePlan struct {
 // reload that follows the operation puts the cursor on the new file rather than
 // back at the top of the listing.
 func (m Model) handlePaste() (tea.Model, tea.Cmd) {
+	if m.refuseWhileLoading(m.activePane) {
+		return m, nil
+	}
 	if m.copier != nil {
 		what := "copy"
 		if m.copier.IsMove() {
@@ -66,7 +69,8 @@ func (m Model) handlePaste() (tea.Model, tea.Cmd) {
 	for _, file := range m.clipboard.Files {
 		dst := filepath.Join(targetPath, file.Name)
 		if filepath.Clean(dst) == filepath.Clean(file.Path) {
-			m.opResult = "already in this directory"
+			m.opErr = nil
+			m.opResult = "already in this directory" + sourceSuffix(pasteSourceClipboard)
 			return m, nil
 		}
 	}
@@ -168,8 +172,10 @@ func (m Model) startClipboardCopy(files []fs.Entry, targetPath string, pane, ski
 	m.copyFiles = len(files)
 	m.copySkipped = skipped
 	m.copyReplaced = replaced
+	m.copySource = pasteSourceClipboard
 	m.copyGen++
 	m.restoreLanded(pane, names)
+	m.opErr = nil
 	m.opResult = fmt.Sprintf("copying %d file(s)...", len(names))
 	return m, pasteCopyCmd(files, targetPath, m.copyGen, &clipboard, skipped, replaced)
 }
@@ -192,7 +198,8 @@ func (m Model) handleConfirmPaste(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		files := withoutPasteConflicts(plan.clipboard.Files, plan.conflicts)
 		m.closePastePrompt()
 		if len(files) == 0 {
-			m.opResult = fmt.Sprintf("skipped %d existing file(s)", len(plan.conflicts))
+			m.opErr = nil
+			m.opResult = fmt.Sprintf("skipped %d existing file(s)", len(plan.conflicts)) + sourceSuffix(pasteSourceClipboard)
 			return m, nil
 		}
 		return m.startClipboardCopy(files, plan.target, plan.pane, plan.skipped+len(plan.conflicts), 0)
@@ -201,7 +208,7 @@ func (m Model) handleConfirmPaste(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, keepBothCmd(plan)
 	case "n", "N", "esc", "enter":
 		m.closePastePrompt()
-		m.opResult = "paste cancelled"
+		m.opResult = "paste cancelled" + sourceSuffix(pasteSourceClipboard)
 		return m, nil
 	}
 	return m, nil
@@ -273,8 +280,10 @@ func (m Model) startKeepBothCopy(msg keepBothReadyMsg) (tea.Model, tea.Cmd) {
 	m.copyFiles = len(msg.items)
 	m.copySkipped = msg.skipped
 	m.copyReplaced = 0
+	m.copySource = pasteSourceClipboard
 	m.copyGen++
 	m.restoreLanded(msg.pane, msg.landed)
+	m.opErr = nil
 	m.opResult = fmt.Sprintf("copying %d file(s)...", len(msg.items))
 
 	var warns []fs.MetaWarning
@@ -282,7 +291,7 @@ func (m Model) startKeepBothCopy(msg keepBothReadyMsg) (tea.Model, tea.Cmd) {
 	// appears under it before the copy commits must fail this entry, not be
 	// silently overwritten — keep-both promised to preserve what is there.
 	op := func(src, dst string) error { return fs.CopyRecursiveNoReplace(src, dst, &warns) }
-	return m, attachMetaWarnings(batchOpCmd("pasted", msg.items, msg.skipped, nil, &clipboard, op), &warns)
+	return m, attachMetaWarnings(batchOpCmd("pasted", pasteSourceClipboard, msg.items, msg.skipped, nil, &clipboard, op), &warns)
 }
 
 // uniqueDestination returns path when it is free, or the first free
@@ -390,10 +399,11 @@ func (m Model) applyPasteMarks(msg pasteMarksReadyMsg) (tea.Model, tea.Cmd) {
 		// Nothing was consumed, so nothing is cleared. Saying the entries
 		// are already here matches the clipboard path, which keeps its
 		// selection in the same case.
+		m.opErr = nil
 		if msg.alreadyHere > 0 && msg.missing == 0 {
-			m.opResult = "already in this directory"
+			m.opResult = "already in this directory" + sourceSuffix(pasteSourceMarks)
 		} else {
-			m.opResult = "nothing to move"
+			m.opResult = "nothing to move" + sourceSuffix(pasteSourceMarks)
 		}
 		return m, nil
 	}
@@ -405,9 +415,11 @@ func (m Model) applyPasteMarks(msg pasteMarksReadyMsg) (tea.Model, tea.Cmd) {
 	// than claiming they are done. The final count comes back in the batch
 	// result once every move has actually been attempted. The marks ride
 	// along so a move that fails can be put back for another try.
+	m.opErr = nil
 	m.opResult = fmt.Sprintf("moving %d file(s)...", len(msg.items))
 	m.copyMarks = msg.marks
 	m.copySkipped = msg.skipped
+	m.copySource = pasteSourceMarks
 	m.copyGen++
-	return m, startMoveCmd(msg.srcs, msg.target, m.copyGen, msg.marks, msg.skipped)
+	return m, startMoveCmd(msg.srcs, msg.target, m.copyGen, msg.marks, msg.skipped, pasteSourceMarks)
 }

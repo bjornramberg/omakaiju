@@ -666,8 +666,8 @@ func TestMoveToAnotherFilesystemCopiesAndReports(t *testing.T) {
 	if m.opErr != nil {
 		t.Fatalf("the move failed: %v", m.opErr)
 	}
-	if m.opResult != "moved 1 file(s)" {
-		t.Errorf("opResult = %q, want %q", m.opResult, "moved 1 file(s)")
+	if m.opResult != "moved 1 file(s) (from marks)" {
+		t.Errorf("opResult = %q, want %q", m.opResult, "moved 1 file(s) (from marks)")
 	}
 
 	landed := filepath.Join(dst, "alpha.txt")
@@ -833,8 +833,8 @@ func TestPasteMovesMarkedSetToOtherPane(t *testing.T) {
 	if m.opErr != nil {
 		t.Fatalf("move failed: %v", m.opErr)
 	}
-	if m.opResult != "moved 2 file(s)" {
-		t.Errorf("opResult = %q, want %q", m.opResult, "moved 2 file(s)")
+	if m.opResult != "moved 2 file(s) (from marks)" {
+		t.Errorf("opResult = %q, want %q", m.opResult, "moved 2 file(s) (from marks)")
 	}
 
 	for _, name := range []string{"alpha.txt", "beta.txt"} {
@@ -876,8 +876,8 @@ func TestPasteSkipsStaleMarks(t *testing.T) {
 	if m.opErr != nil {
 		t.Fatalf("move failed: %v", m.opErr)
 	}
-	if m.opResult != "moved 1 file(s), skipped 1" {
-		t.Errorf("opResult = %q, want %q", m.opResult, "moved 1 file(s), skipped 1")
+	if m.opResult != "moved 1 file(s), skipped 1 (from marks)" {
+		t.Errorf("opResult = %q, want %q", m.opResult, "moved 1 file(s), skipped 1 (from marks)")
 	}
 	if _, err := os.Stat(filepath.Join(dst, "alpha.txt")); err != nil {
 		t.Errorf("alpha.txt should have moved: %v", err)
@@ -896,8 +896,8 @@ func TestPasteSkipsEntryAlreadyInTarget(t *testing.T) {
 	// selection survives the same case.
 	m, _ = pasteNow(t, m)
 
-	if m.opResult != "already in this directory" {
-		t.Errorf("opResult = %q, want %q", m.opResult, "already in this directory")
+	if m.opResult != "already in this directory (from marks)" {
+		t.Errorf("opResult = %q, want %q", m.opResult, "already in this directory (from marks)")
 	}
 	if len(m.marked) != 1 {
 		t.Errorf("marked = %d, want the mark kept for a paste elsewhere", len(m.marked))
@@ -1105,8 +1105,8 @@ func TestYankPasteSameDirectorySkips(t *testing.T) {
 	if cmd != nil {
 		t.Error("nothing should be dispatched for a same-directory paste")
 	}
-	if m.opResult != "already in this directory" {
-		t.Errorf("opResult = %q, want %q", m.opResult, "already in this directory")
+	if m.opResult != "already in this directory (from clipboard)" {
+		t.Errorf("opResult = %q, want %q", m.opResult, "already in this directory (from clipboard)")
 	}
 	if !m.clipboardOn {
 		t.Error("the clipboard should stay armed so tabbing elsewhere can still paste")
@@ -1140,8 +1140,8 @@ func TestYankPasteStillWorksWithoutMarks(t *testing.T) {
 	msgs := runBatch(t, cmd)
 	requireNoOpErrors(t, msgs)
 	m = applyOps(t, m, msgs)
-	if m.opResult != "pasted 1 file(s)" {
-		t.Errorf("opResult = %q, want %q", m.opResult, "pasted 1 file(s)")
+	if m.opResult != "pasted 1 file(s) (from clipboard)" {
+		t.Errorf("opResult = %q, want %q", m.opResult, "pasted 1 file(s) (from clipboard)")
 	}
 	// A copy leaves the original in place.
 	if _, err := os.Stat(filepath.Join(dst, "alpha.txt")); err != nil {
@@ -1293,8 +1293,11 @@ func TestPasteKeepBothPreservesOriginal(t *testing.T) {
 	m, cmd := keepBothNow(t, m)
 	msgs := runBatch(t, cmd)
 	requireNoOpErrors(t, msgs)
-	applyOps(t, m, msgs)
+	m = applyOps(t, m, msgs)
 
+	if want := "pasted 1 file(s) (from clipboard)"; m.opResult != want {
+		t.Errorf("opResult = %q, want %q", m.opResult, want)
+	}
 	if data, err := os.ReadFile(filepath.Join(dst, "alpha.txt")); err != nil || string(data) != existing {
 		t.Errorf("keep both changed the original: %q, %v", data, err)
 	}

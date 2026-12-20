@@ -27,6 +27,5 @@ dist/
 # against the code by the tests. These are scratch files kept out of the
 # repository.
 designdoc.md
-omakaiju - TUI File Manager Design Document.md
 
 .DS_Store

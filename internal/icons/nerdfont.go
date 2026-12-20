@@ -1,6 +1,7 @@
 package icons
 
 import (
+	"os"
 	"strings"
 	"sync/atomic"
 )
@@ -124,9 +125,18 @@ func ForDir() string {
 	return DirIcon
 }
 
-func ForFile(name string) string {
+func ForFile(name string, mode os.FileMode) string {
 	if !enabled.Load() {
 		return ""
+	}
+	// An executable bit outranks the file type: a program is what the row is
+	// about, whatever its extension. Only a regular file qualifies — a
+	// directory keeps its folder glyph even though it carries execute bits,
+	// and a symlink is replaced by the link glyph by the caller. A zero mode,
+	// as from a listing that does not know the bits, falls back to the
+	// extension lookup instead of guessing.
+	if mode&os.ModeDir == 0 && mode.Perm()&0o111 != 0 {
+		return ExecIcon
 	}
 	ext := ""
 	for i := len(name) - 1; i >= 0; i-- {

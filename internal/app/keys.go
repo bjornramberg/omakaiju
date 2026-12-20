@@ -82,10 +82,13 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// current once the user acts. Clearing ahead of dispatching the key
 	// means a message produced by this very keypress stays visible until
 	// the next one.
+
+	// Errors are not cleared here. A failure the user has not read yet must
+	// not disappear under an unrelated keypress; each one is cleared at its
+	// own resolution point instead: loadErr when a listing loads, opErr when
+	// a new operation starts or a result succeeds, and crashErr never (there
+	// is no dismiss key; a recovered crash stays until the session ends).
 	m.opResult = ""
-	m.loadErr = nil
-	m.opErr = nil
-	m.crashErr = nil
 
 	// The same applies to a pending cursor placement: an operation that
 	// has not landed yet must not yank the cursor back to the entry it
@@ -198,7 +201,9 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case nav.ActionRefresh:
 		// Refresh the listing and the preview: Shift+E is the way to
 		// pick up a file another program has changed without moving
-		// the cursor off it.
+		// the cursor off it. The notice names the directory being
+		// reloaded so a slow load is acknowledged; its receipt clears it.
+		m.opResult = refreshNotice(m.targetPath(m.activePane))
 		return m, tea.Batch(
 			m.reloadPaneCmd(m.activePane),
 			m.updatePreview(),
@@ -395,6 +400,9 @@ func (m Model) handleNavAction(action nav.Action) (tea.Model, tea.Cmd) {
 		//
 		// The ".." row is not entered: it answers to enter and to a
 		// double-click, and to nothing else.
+		if m.refuseWhileLoading(m.activePane) {
+			return m, nil
+		}
 		files := m.visibleFiles(m.activePane)
 		cursor := m.rawCursor(m.activePane)
 		if cursor >= 0 && cursor < len(files) && files[cursor].IsDir {

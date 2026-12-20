@@ -414,6 +414,7 @@ func (m Model) runMenuAction(action menuAction) (tea.Model, tea.Cmd) {
 	case actionSort:
 		return m.cycleSortAction()
 	case actionRefresh:
+		m.opResult = refreshNotice(m.targetPath(m.activePane))
 		return m, m.reloadPaneCmd(m.activePane)
 	case actionGoToParent:
 		return m.goToParent(m.activePane)

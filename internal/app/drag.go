@@ -166,6 +166,12 @@ func (m Model) dropRowFor(pane int) int {
 // operation's own result is what reloads the panes, which is why the drop only
 // has to start it.
 func (m Model) dropEntry(drag *dragState) (tea.Model, tea.Cmd) {
+	if m.refuseWhileLoading(drag.pane) {
+		return m, nil
+	}
+	if m.refuseWhileLoading(drag.target) {
+		return m, nil
+	}
 	// One transfer at a time, for the same reason the paste refuses to start a
 	// second one: the copier is a single field on the model, and a transfer
 	// that is replaced loses the messages that would have closed it. Its
@@ -227,9 +233,11 @@ func (m Model) dropEntry(drag *dragState) (tea.Model, tea.Cmd) {
 		// Nothing else sets it for a drag, so without this the copy would end
 		// with "copied 0 file(s)".
 		m.copyFiles = 1
+		m.copySource = ""
 		m.copyGen++
+		m.opErr = nil
 		m.opResult = "copying " + drag.entry.Name + "..."
-		return m, startCopyCmd([]string{drag.entry.Path}, dstDir, m.copyGen, nil, 0, 0)
+		return m, startCopyCmd([]string{drag.entry.Path}, dstDir, m.copyGen, nil, 0, 0, "")
 	}
 
 	// The dragged entry's own mark goes with it, because the entry is leaving
@@ -253,9 +261,11 @@ func (m Model) dropEntry(drag *dragState) (tea.Model, tea.Cmd) {
 
 	m.copyMarks = marks
 	m.copySkipped = 0
+	m.copySource = ""
 	m.copyGen++
+	m.opErr = nil
 	m.opResult = "moving " + drag.entry.Name + "..."
-	return m, startMoveCmd([]string{drag.entry.Path}, dstDir, m.copyGen, marks, 0)
+	return m, startMoveCmd([]string{drag.entry.Path}, dstDir, m.copyGen, marks, 0, "")
 }
 
 // copyModifier reports whether the modifier that turns a drop into a copy is

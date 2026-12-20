@@ -56,7 +56,9 @@ type Model struct {
 	rightPending string
 	// loadErr reports a directory-listing failure. It is deliberately
 	// separate from opErr: a pane reload must never erase the outcome of a
-	// file operation, and an operation must not erase a listing error.
+	// file operation, and an operation must not erase a listing error. It
+	// stands until a listing loads successfully, not until the next keypress,
+	// so a failure the user has not read yet does not vanish.
 	loadErr error
 	// themeErr reports a theme file the app refused to read (see
 	// config.ErrThemeRefused): what is at the palette path is not a regular
@@ -66,7 +68,8 @@ type Model struct {
 	// FIFO at the theme path hides forever.
 	themeErr error
 	// opErr reports the last file-operation failure. It survives the pane
-	// reloads an operation triggers and is cleared only when the user acts.
+	// reloads an operation triggers and unrelated keypresses; it is cleared
+	// when a new operation starts or a later result succeeds.
 	opErr error
 
 	clipboard     Clipboard
@@ -115,6 +118,10 @@ type Model struct {
 	// copyReplaced counts the paste destinations that already existed and
 	// were replaced with the user's consent, so the result says what was lost.
 	copyReplaced int
+	// copySource names where the paste selection that started the transfer in
+	// flight came from ("marks" or "clipboard"), so the outcome of a stepped
+	// copy or move still says so when it finishes or stops.
+	copySource string
 	// copyGen identifies the current copy. It changes whenever a copy
 	// starts or ends, so a message from a copy that has been cancelled is
 	// recognised as stale and dropped.
@@ -245,7 +252,8 @@ type Model struct {
 	// render must be visible to the next render.
 	crash *crashState
 	// crashErr is the one-line summary of the most recent crash, shown in
-	// the bottom bar until the next keypress.
+	// the bottom bar. There is no dismiss key: a recovered bug is worth
+	// keeping in view, so it stands until the session ends.
 	crashErr error
 
 	// updateHook and viewHook inject a fault into the update and render
