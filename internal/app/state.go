@@ -103,7 +103,7 @@ func (m *Model) refuseWhileLoading(pane int) bool {
 	if !m.paneLoading(pane) {
 		return false
 	}
-	m.opErr = fmt.Errorf("still loading %s...", m.targetPath(pane))
+	m.opErr = fmt.Errorf("still loading %s", m.targetPath(pane))
 	return true
 }
 
