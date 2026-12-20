@@ -206,11 +206,32 @@ func (m Model) handleYank() (tea.Model, tea.Cmd) {
 	if m.refuseWhileLoading(m.activePane) {
 		return m, nil
 	}
+	files := m.visibleFiles(m.activePane)
+	// Marks collected in this pane are staged for the bulk copy instead of
+	// the entry under the cursor. Listing order keeps the staged set stable
+	// however the marks were made.
+	if len(m.marked) > 0 {
+		marked := make([]fs.Entry, 0, len(m.marked))
+		for _, f := range files {
+			if _, ok := m.marked[f.Path]; ok {
+				marked = append(marked, f)
+			}
+		}
+		if len(marked) > 0 {
+			m.clipboard = Clipboard{
+				Action: "copy",
+				Files:  marked,
+				Source: m.rawPath(m.activePane),
+			}
+			m.clipboardOn = true
+			m.opResult = fmt.Sprintf("yanked %d files", len(marked))
+			return m, nil
+		}
+	}
 	if m.onParentRow(m.activePane) {
 		m.opResult = "the parent directory cannot be copied"
 		return m, nil
 	}
-	files := m.visibleFiles(m.activePane)
 	cursor := m.rawCursor(m.activePane)
 	if cursor < 0 || cursor >= len(files) {
 		return m, nil
@@ -261,6 +282,135 @@ func (m Model) handleMove() (tea.Model, tea.Cmd) {
 	m.opResult = fmt.Sprintf("marked %s (%d)", entry.Name, len(m.marked))
 	m.reconcileScroll(m.activePane)
 	return m, nil
+}
+
+// handleMarkAll marks every visible entry in the active pane. Entries
+// already marked from another directory or pane are left alone: the action
+// acts on the rows this pane is showing.
+func (m Model) handleMarkAll() (tea.Model, tea.Cmd) {
+	if m.refuseWhileLoading(m.activePane) {
+		return m, nil
+	}
+	files := m.visibleFiles(m.activePane)
+	if len(files) == 0 {
+		return m, nil
+	}
+	next := cloneMarked(m.marked)
+	added := 0
+	for _, entry := range files {
+		if _, exists := next[entry.Path]; !exists {
+			next[entry.Path] = entry
+			added++
+		}
+	}
+	if added == 0 {
+		m.opResult = fmt.Sprintf("marked %d entries (%d)", len(files), len(m.marked))
+		return m, nil
+	}
+	m.marked = next
+	m.opResult = fmt.Sprintf("marked %d entries (%d)", added, len(m.marked))
+	// The status row names the marked set, so marking changes how many rows
+	// the pane has for its listing.
+	m.reconcileScroll(m.activePane)
+	return m, nil
+}
+
+// handleInvertMarks flips the marked state of every visible entry in the
+// active pane. Marks outside the current listing are untouched.
+func (m Model) handleInvertMarks() (tea.Model, tea.Cmd) {
+	if m.refuseWhileLoading(m.activePane) {
+		return m, nil
+	}
+	files := m.visibleFiles(m.activePane)
+	if len(files) == 0 {
+		return m, nil
+	}
+	next := cloneMarked(m.marked)
+	for _, entry := range files {
+		if _, exists := next[entry.Path]; exists {
+			delete(next, entry.Path)
+		} else {
+			next[entry.Path] = entry
+		}
+	}
+	m.marked = next
+	m.opResult = fmt.Sprintf("inverted marks (%d)", len(m.marked))
+	m.reconcileScroll(m.activePane)
+	return m, nil
+}
+
+// handleClearMarks removes the marks from every visible entry in the active
+// pane. Marks belonging to entries not in the current listing stay staged.
+func (m Model) handleClearMarks() (tea.Model, tea.Cmd) {
+	if m.refuseWhileLoading(m.activePane) {
+		return m, nil
+	}
+	files := m.visibleFiles(m.activePane)
+	if len(files) == 0 {
+		return m, nil
+	}
+	next := cloneMarked(m.marked)
+	cleared := 0
+	for _, entry := range files {
+		if _, exists := next[entry.Path]; exists {
+			delete(next, entry.Path)
+			cleared++
+		}
+	}
+	if cleared == 0 {
+		m.opResult = fmt.Sprintf("cleared 0 marks (%d)", len(m.marked))
+		return m, nil
+	}
+	m.marked = next
+	m.opResult = fmt.Sprintf("cleared %d marks (%d)", cleared, len(m.marked))
+	m.reconcileScroll(m.activePane)
+	return m, nil
+}
+
+// handleExtendMark moves the cursor one row in dir and marks the row it
+// entered, for Shift+Up/Shift+Down. Moving back over a row it already marked
+// leaves the mark in place: the binding extends the set, it does not unmark.
+func (m Model) handleExtendMark(dir int) (tea.Model, tea.Cmd) {
+	if m.refuseWhileLoading(m.activePane) {
+		return m, nil
+	}
+	files := m.visibleFiles(m.activePane)
+	if len(files) == 0 {
+		return m, nil
+	}
+	cursor := m.rawCursor(m.activePane)
+	next := cursor
+	switch {
+	case cursor == parentCursor:
+		if dir < 0 {
+			return m, nil
+		}
+		next = 0
+	case cursor < 0 || cursor >= len(files):
+		return m, nil
+	default:
+		next = cursor + dir
+		if next < 0 {
+			if m.parentPath(m.activePane) != "" {
+				m.setCursor(m.activePane, parentCursor)
+				return m, m.updatePreview()
+			}
+			return m, nil
+		}
+		if next >= len(files) {
+			return m, nil
+		}
+	}
+
+	entry := files[next]
+	m.setCursor(m.activePane, next)
+	if _, exists := m.marked[entry.Path]; !exists {
+		m.marked = cloneMarked(m.marked)
+		m.marked[entry.Path] = entry
+		m.reconcileScroll(m.activePane)
+		m.opResult = fmt.Sprintf("marked %s (%d)", entry.Name, len(m.marked))
+	}
+	return m, m.updatePreview()
 }
 
 func (m Model) handleDelete() (tea.Model, tea.Cmd) {

@@ -120,6 +120,10 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleKeyListKeys(msg)
 	}
 
+	if m.trashActive {
+		return m.handleTrashOverlayKeys(msg)
+	}
+
 	if m.mode != inputNone {
 		return m.handleInputKeys(msg)
 	}
@@ -248,6 +252,16 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleYank()
 	case nav.ActionMark:
 		return m.handleMove()
+	case nav.ActionMarkAll:
+		return m.handleMarkAll()
+	case nav.ActionInvertMarks:
+		return m.handleInvertMarks()
+	case nav.ActionClearMarks:
+		return m.handleClearMarks()
+	case nav.ActionExtendMarkUp:
+		return m.handleExtendMark(-1)
+	case nav.ActionExtendMarkDown:
+		return m.handleExtendMark(1)
 	case nav.ActionPaste:
 		return m.handlePaste()
 	case nav.ActionDelete:

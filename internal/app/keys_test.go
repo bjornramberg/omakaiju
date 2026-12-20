@@ -20,9 +20,23 @@ import (
 func termKey(id string) tea.KeyMsg {
 	mod := tea.KeyMod(0)
 	base := id
-	if rest, ok := strings.CutPrefix(id, "shift+"); ok {
-		mod |= tea.ModShift
-		base = rest
+	for {
+		if rest, ok := strings.CutPrefix(base, "ctrl+"); ok {
+			mod |= tea.ModCtrl
+			base = rest
+			continue
+		}
+		if rest, ok := strings.CutPrefix(base, "alt+"); ok {
+			mod |= tea.ModAlt
+			base = rest
+			continue
+		}
+		if rest, ok := strings.CutPrefix(base, "shift+"); ok {
+			mod |= tea.ModShift
+			base = rest
+			continue
+		}
+		break
 	}
 
 	switch base {
@@ -35,13 +49,13 @@ func termKey(id string) tea.KeyMsg {
 	case "space":
 		return tea.KeyPressMsg(tea.Key{Code: tea.KeySpace, Text: " "})
 	case "up":
-		return tea.KeyPressMsg(tea.Key{Code: tea.KeyUp})
+		return tea.KeyPressMsg(tea.Key{Code: tea.KeyUp, Mod: mod})
 	case "down":
-		return tea.KeyPressMsg(tea.Key{Code: tea.KeyDown})
+		return tea.KeyPressMsg(tea.Key{Code: tea.KeyDown, Mod: mod})
 	case "left":
-		return tea.KeyPressMsg(tea.Key{Code: tea.KeyLeft})
+		return tea.KeyPressMsg(tea.Key{Code: tea.KeyLeft, Mod: mod})
 	case "right":
-		return tea.KeyPressMsg(tea.Key{Code: tea.KeyRight})
+		return tea.KeyPressMsg(tea.Key{Code: tea.KeyRight, Mod: mod})
 	case "pgup":
 		return tea.KeyPressMsg(tea.Key{Code: tea.KeyPgUp, Mod: mod})
 	case "pgdown":

@@ -322,6 +322,10 @@ func (m Model) view() tea.View {
 		view = ui.OverlayCentered(view, keyList.Render(), m.width)
 	}
 
+	if m.trashActive {
+		view = ui.OverlayCentered(view, m.renderTrashOverlay(), m.width)
+	}
+
 	// The context menu is drawn last, over every other panel: it is the thing
 	// the user is aiming at, and anything over it would hide the item about to
 	// be clicked. The placement is the clamped one the mouse is hit-tested
