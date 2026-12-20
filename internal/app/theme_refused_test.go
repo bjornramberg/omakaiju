@@ -37,6 +37,17 @@ func TestNewModelReportsARefusedTheme(t *testing.T) {
 func TestThemeWatcherReportsARefusedPalette(t *testing.T) {
 	m, colors := themeFixture(t)
 
+	if err := os.Remove(colors); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(colors, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// The watcher goroutine starts only after the filesystem is in its
+	// final state: its events queue in the watcher meanwhile, so the
+	// settle timer cannot fire (and read the pre-change file) before
+	// the change exists, however the goroutines happen to be scheduled.
 	ch := make(chan themeReloadedMsg, 1)
 	go func() {
 		msg := m.waitThemeCmd()()
@@ -44,13 +55,6 @@ func TestThemeWatcherReportsARefusedPalette(t *testing.T) {
 			ch <- tr
 		}
 	}()
-
-	if err := os.Remove(colors); err != nil {
-		t.Fatal(err)
-	}
-	if err := syscall.Mkfifo(colors, 0o600); err != nil {
-		t.Fatal(err)
-	}
 
 	select {
 	case msg := <-ch:
@@ -76,6 +80,15 @@ func TestThemeWatcherReportsARefusedPalette(t *testing.T) {
 func TestThemeWatcherDebouncesABurst(t *testing.T) {
 	m, colors := themeFixture(t)
 
+	for _, bg := range []string{"#101010", "#202020", "#303030"} {
+		body := "background = \"" + bg + "\"\naccent = \"#222222\"\n"
+		if err := os.WriteFile(colors, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// As above: queue the whole burst before the watcher starts, so the
+	// settled read can only ever see the last write.
 	ch := make(chan themeReloadedMsg, 1)
 	go func() {
 		msg := m.waitThemeCmd()()
@@ -83,13 +96,6 @@ func TestThemeWatcherDebouncesABurst(t *testing.T) {
 			ch <- tr
 		}
 	}()
-
-	for _, bg := range []string{"#101010", "#202020", "#303030"} {
-		body := "background = \"" + bg + "\"\naccent = \"#222222\"\n"
-		if err := os.WriteFile(colors, []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
 
 	select {
 	case msg := <-ch:
