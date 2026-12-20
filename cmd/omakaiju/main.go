@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -61,6 +62,16 @@ func main() {
 		return
 	}
 
+	// The first positional argument names the directory the active pane
+	// starts in. Validate it before touching the theme or the terminal so a
+	// typo fails as a plain error instead of starting a session in the wrong
+	// place or half-drawing and then exiting.
+	startDir := startDirArg(os.Args[1:])
+	if err := validateStartDir(startDir); err != nil {
+		fmt.Fprintf(os.Stderr, "omakaiju: %v\n", err)
+		os.Exit(1)
+	}
+
 	// Both panes start in the working directory, so any scratch file,
 	// temporary directory or hard-link backup left by a crashed copy is
 	// right where the user is about to look. Past destination directories
@@ -80,7 +91,7 @@ func main() {
 	// is over.
 	tracker := app.NewStartupTracker(os.Stdout, app.ProcessStart(entered))
 
-	m := app.NewModel(cfg, app.WithStartup(tracker))
+	m := app.NewModel(cfg, app.WithStartup(tracker), app.WithStartDir(startDir))
 	p := tea.NewProgram(m, tea.WithOutput(tracker))
 
 	// Capture the terminal settings before Bubble Tea enters raw mode, so
@@ -113,14 +124,74 @@ func main() {
 		os.Exit(1)
 	}
 
-	// A session that recovered from crashes still worked, but the user
-	// deserves the details: the stack is what a bug report needs.
 	if fm, ok := final.(app.Model); ok {
+		// A caller that wants to change directory after leaving
+		// (cd "$(omakaiju)") asks for the active pane's final path on
+		// stdout. It is written alone on its line and only on a normal
+		// exit, so the substitution receives the path and nothing else.
+		if printDirOnExit() {
+			fmt.Fprintln(os.Stdout, fm.ActiveDir())
+		}
+		// A session that recovered from crashes still worked, but the user
+		// deserves the details: the stack is what a bug report needs.
 		if reports := fm.CrashReports(); len(reports) > 0 {
 			restoreTerminal()
 			fmt.Fprint(os.Stderr, app.FormatCrashReports(reports))
 		}
 	}
+}
+
+// startDirArg returns the first positional argument, skipping flag-like
+// arguments. Unknown flags were always ignored rather than treated as errors,
+// so a flag-like argument is skipped instead of being mistaken for a
+// directory; the flags that matter (-v/--version, --default) are handled
+// before this runs.
+func startDirArg(args []string) string {
+	for _, arg := range args {
+		if arg == "" || strings.HasPrefix(arg, "-") {
+			continue
+		}
+		return arg
+	}
+	return ""
+}
+
+// validateStartDir checks that the starting directory the user named exists
+// and is a directory. An empty path keeps the default (the working directory)
+// and is always valid.
+func validateStartDir(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a directory", dir)
+	}
+	return nil
+}
+
+// printDirEnv is the environment variable that makes a normal quit write the
+// active pane's final directory to stdout for a shell to cd into.
+const printDirEnv = "OMAKAIJU_PRINT_DIR_ON_EXIT"
+
+// printDirOnExit reads OMAKAIJU_PRINT_DIR_ON_EXIT. An unset or empty value
+// leaves the output off. A value that parses as a boolean follows the bool;
+// anything else is treated as a request to print, matching the other bool-ish
+// OMAKAIJU_ switches, so OMAKAIJU_PRINT_DIR_ON_EXIT=yes works as a reader
+// would expect.
+func printDirOnExit() bool {
+	v := strings.TrimSpace(os.Getenv(printDirEnv))
+	if v == "" {
+		return false
+	}
+	on, err := strconv.ParseBool(v)
+	if err != nil {
+		return true
+	}
+	return on
 }
 
 // terminalMu guards the terminal state captured before Bubble Tea takes over.

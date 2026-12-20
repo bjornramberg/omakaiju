@@ -55,6 +55,9 @@ func TestLookup(t *testing.T) {
 	if got := Lookup("shift+f"); got != ActionFilter {
 		t.Errorf("Lookup(shift+f) = %d, want ActionFilter", got)
 	}
+	if got := Lookup("alt+h"); got != ActionToggleDotfiles {
+		t.Errorf("Lookup(alt+h) = %d, want ActionToggleDotfiles", got)
+	}
 	if got := Lookup("definitely-not-a-key"); got != ActionNone {
 		t.Errorf("unknown key should fall back to ActionNone, got %d", got)
 	}

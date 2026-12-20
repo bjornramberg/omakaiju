@@ -118,6 +118,10 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.previewCacheStamp = msg.stamp
 		m.previewVersion++
 		m.previewLoading = false
+		// The new content may hold fewer lines than the old one the offset
+		// was set against, so the reading position is settled against what
+		// actually arrived.
+		m.clampPreviewScroll()
 		if dirty {
 			// A newer change arrived while this was being gathered. Its
 			// check starts now; at most one load stays in flight.
@@ -133,6 +137,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// the cursor inside a window that still exists at the new size.
 		m.reconcileScroll(0)
 		m.reconcileScroll(1)
+		// A taller or shorter preview shows a different number of lines, so
+		// the reading offset may no longer leave a full last page.
+		m.clampPreviewScroll()
 		// The layout may have just made room for a preview that was yielding
 		// its column, so ask for it again at the new size.
 		return m, m.updatePreview()
@@ -413,6 +420,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.previewCacheStamp = ""
 		m.previewStamp = ""
 		m.previewVersion++
+		// The highlighted content is rebuilt in the new palette; the reading
+		// position belongs to the old rendering and starts over at the top.
+		m.previewScroll = 0
 		// The load still in flight, if any, belongs to the old version and
 		// cannot be used; the request for the new one replaces it, and the
 		// old one is cancelled so it stops instead of highlighting the rest

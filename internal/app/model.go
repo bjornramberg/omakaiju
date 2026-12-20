@@ -26,7 +26,8 @@ type Model struct {
 	// It lives for the session only and resets on launch.
 	panesStacked bool
 	// leftSort/rightSort hold the per-pane sort cycle:
-	// name -> size↓ -> size↑ -> name. Zero value is SortByName (default).
+	// name -> size↓ -> size↑ -> date↓ -> kind -> name. Zero value is
+	// SortByName (default).
 	leftSort    fs.SortMode
 	rightSort   fs.SortMode
 	leftPath    string
@@ -216,6 +217,11 @@ type Model struct {
 	// previewRender remembers the last drawn preview so an unchanged one
 	// is not redrawn on every frame.
 	previewRender *previewRenderCache
+	// previewScroll is the first line offset of the text preview on screen.
+	// It is reset to the top when the previewed path or the palette changes,
+	// and clamped to the largest offset that still shows a full page when
+	// the content shrinks or the panel resizes.
+	previewScroll int
 
 	fuzzyActive   bool
 	fuzzyInput    string
@@ -264,6 +270,11 @@ type Model struct {
 
 	leftFilter  string
 	rightFilter string
+
+	// hideDotfiles hides entries whose names start with "." in both panes.
+	// It starts from config.HideDotfiles and alt+h toggles it for the session;
+	// like the sort mode it is view-only state and allowed while a pane loads.
+	hideDotfiles bool
 
 	mode         inputMode
 	inputBuf     string
@@ -336,6 +347,23 @@ func WithStartup(tracker *StartupTracker) Option {
 	}
 }
 
+// WithStartDir starts the active pane in dir instead of the working directory.
+// The other pane keeps the working directory so the two can still be compared.
+// An empty dir leaves the default in place. The path is made absolute when it
+// can be, so the pane and the exit-directory output name the same directory
+// whichever way the user spelled the argument.
+func WithStartDir(dir string) Option {
+	return func(m *Model) {
+		if dir == "" {
+			return
+		}
+		if abs, err := filepath.Abs(dir); err == nil {
+			dir = abs
+		}
+		m.setPath(m.activePane, dir)
+	}
+}
+
 func NewModel(cfg config.Config, opts ...Option) Model {
 	// The icons package is a leaf, so the app tells it once at startup
 	// whether to draw the Nerd Font glyphs. The config default is to draw
@@ -359,6 +387,7 @@ func NewModel(cfg config.Config, opts ...Option) Model {
 		rightPath:     cwd,
 		leftCursor:    0,
 		rightCursor:   0,
+		hideDotfiles:  cfg.HideDotfiles,
 		crash:         &crashState{},
 		previewRender: &previewRenderCache{},
 		startedAt:     time.Now(),
@@ -401,6 +430,12 @@ func NewModel(cfg config.Config, opts ...Option) Model {
 	}
 
 	return m
+}
+
+// ActiveDir returns the directory the active pane is showing. It is the path
+// main prints after a normal quit when OMAKAIJU_PRINT_DIR_ON_EXIT asks for it.
+func (m Model) ActiveDir() string {
+	return m.rawPath(m.activePane)
 }
 
 func (m Model) Init() tea.Cmd {

@@ -322,14 +322,14 @@ func TestTextPreviewShowsContentAndLineCount(t *testing.T) {
 	}
 
 	// More lines than the panel can show: the body is capped and the footer
-	// counts what was left out.
+	// names the page of the loaded lines that is on screen.
 	var many []string
 	for i := 0; i < 60; i++ {
 		many = append(many, fmt.Sprintf("line %02d", i))
 	}
 	maxVisible := 24 - 8
 	out = stripANSI(p.RenderContent(Content{Kind: KindText, Text: many}))
-	if want := fmt.Sprintf("... (%d more lines)", len(many)-maxVisible); !strings.Contains(out, want) {
+	if want := fmt.Sprintf("lines 1-%d of %d", maxVisible, len(many)); !strings.Contains(out, want) {
 		t.Errorf("preview footer is missing %q:\n%s", want, out)
 	}
 	if !strings.Contains(out, "line 00") {

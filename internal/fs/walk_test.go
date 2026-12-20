@@ -119,3 +119,34 @@ func TestWalkDirCtxAbortsMidWalk(t *testing.T) {
 		t.Errorf("cancelled walk returned %+v, want no partial result", result)
 	}
 }
+
+// A walk includes directories as well as files, so the finder can offer a
+// folder to jump into, but never the root the walk started from.
+func TestWalkDirIncludesDirectoriesButNotTheRoot(t *testing.T) {
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "inside.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := WalkDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, path := range result.Files {
+		got[path] = true
+	}
+	if !got[sub] {
+		t.Errorf("walk results %v do not include the directory %q", result.Files, sub)
+	}
+	if !got[filepath.Join(sub, "inside.txt")] {
+		t.Errorf("walk results %v do not include the nested file", result.Files)
+	}
+	if got[dir] {
+		t.Errorf("walk results include the root %q", dir)
+	}
+}

@@ -45,13 +45,16 @@ by design; see the Debug pane section in [Architecture](architecture.md).
 | Key | Action |
 |-----|--------|
 | `Shift+S` | Stack file panes vertically / restore side by side |
-| `Shift+O` | Cycle sort order: name → size↓ → size↑ → name (dirs stay first) |
+| `Shift+O` | Cycle sort order: name → size↓ → size↑ → date↓ → kind → name (dirs stay first) |
 | `Shift+I` | Toggle preview |
+| `alt+h` | Toggle hidden files (dotfiles) |
 | `Shift+P` | Fuzzy find (type to search, arrows or ctrl+j/k move, enter jumps). `Enter` selects the result; `Esc` exits |
 | `Shift+F` | Filter pane (per-pane, arrows keep the prompt open) |
 | `Shift+G` | Goto path |
 | `Shift+E` | Refresh active pane |
 | `Shift+K` | Key list overlay: search across keys and descriptions, arrow keys to browse, closes with `Esc`/`Shift+K` |
+| `alt+up` | Scroll preview up |
+| `alt+down` | Scroll preview down |
 
 ### System
 | Key | Action |

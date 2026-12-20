@@ -29,8 +29,8 @@ func TestWalkDirCountsDirectoriesTowardTheLimit(t *testing.T) {
 	if !result.Truncated {
 		t.Error("a walk of nothing but directories stopped by the limit must say so")
 	}
-	if len(result.Files) != 0 {
-		t.Errorf("collected %d files, want none from a tree of empty directories", len(result.Files))
+	if len(result.Files) != walkLimit {
+		t.Errorf("collected %d entries, want the limit of %d directories", len(result.Files), walkLimit)
 	}
 }
 

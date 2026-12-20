@@ -198,6 +198,12 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case nav.ActionUp, nav.ActionDown, nav.ActionLeft, nav.ActionRight,
 		nav.ActionPageUp, nav.ActionPageDown, nav.ActionHome, nav.ActionEnd:
 		return m.handleNavAction(action)
+	case nav.ActionPreviewScrollUp:
+		m.scrollPreview(-previewScrollRows)
+		return m, nil
+	case nav.ActionPreviewScrollDown:
+		m.scrollPreview(previewScrollRows)
+		return m, nil
 	case nav.ActionHomeDir:
 		return m.gotoHomeDir()
 	case nav.ActionEnter:
@@ -273,6 +279,14 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// Turning the preview off means cursor moves stop reading files for
 		// it; turning it back on has to gather what was skipped, or show the
 		// content that was already gathered.
+		return m, m.updatePreview()
+	case nav.ActionToggleDotfiles:
+		m.toggleDotfiles()
+		if m.hideDotfiles {
+			m.opResult = "dotfiles hidden"
+		} else {
+			m.opResult = "dotfiles shown"
+		}
 		return m, m.updatePreview()
 	case nav.ActionGoto:
 		m.mode = inputGoto

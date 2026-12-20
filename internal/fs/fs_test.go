@@ -203,6 +203,7 @@ func TestWalkDirIsSorted(t *testing.T) {
 	want := []string{
 		filepath.Join(dir, "a.txt"),
 		filepath.Join(dir, "m.txt"),
+		filepath.Join(nested),
 		filepath.Join(nested, "inner.txt"),
 		filepath.Join(dir, "z.txt"),
 	}

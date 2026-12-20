@@ -23,6 +23,11 @@ type Config struct {
 	// it. OMAKAIJU_NO_MOUSE=1 turns it off for the sake of the terminal's
 	// own drag-to-select, which a terminal in mouse-reporting mode swallows.
 	Mouse bool
+	// HideDotfiles starts the session with entries whose names begin with a
+	// dot filtered out of both panes. It is off by default so the listing
+	// shows everything the directory holds; OMAKAIJU_HIDE_DOTFILES=1 turns
+	// it on, and alt+h toggles it for the session.
+	HideDotfiles bool
 	// ThemeWatchDirs are the directories to watch for palette changes. A theme
 	// switch swaps a symlink rather than rewriting the file, so both the
 	// resolved theme directory and its parent are watched.
@@ -59,6 +64,7 @@ func Load() (Config, error) {
 		OmarchyStateDir: state,
 		NoIcons:         iconsDisabled(),
 		Mouse:           !mouseDisabled(),
+		HideDotfiles:    hideDotfilesEnabled(),
 	}
 	cfg.ThemeWatchDirs = watchDirs(home, colorsFile)
 	return cfg, nil
@@ -121,6 +127,27 @@ func mouseDisabled() bool {
 		}
 	}
 	return false
+}
+
+// hideDotfilesEnv is the environment variable that starts the app with
+// dotfiles hidden. Like the other single-setting switches it lives in the
+// environment rather than a settings file.
+const hideDotfilesEnv = "OMAKAIJU_HIDE_DOTFILES"
+
+// hideDotfilesEnabled reads OMAKAIJU_HIDE_DOTFILES. An unset or empty value
+// leaves dotfiles visible. A value that parses as a boolean follows the bool;
+// anything else is treated as a request to hide them, so
+// OMAKAIJU_HIDE_DOTFILES=yes works as a reader would expect.
+func hideDotfilesEnabled() bool {
+	v := strings.TrimSpace(os.Getenv(hideDotfilesEnv))
+	if v == "" {
+		return false
+	}
+	on, err := strconv.ParseBool(v)
+	if err != nil {
+		return true
+	}
+	return on
 }
 
 // watchDirs returns the directories whose contents can signal a palette change.

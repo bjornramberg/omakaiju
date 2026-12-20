@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/bjornramberg/omakaiju/internal/fs"
 	"github.com/bjornramberg/omakaiju/internal/nav"
@@ -277,9 +278,9 @@ func sortEntriesCopy(entries []fs.Entry, mode fs.SortMode) []fs.Entry {
 	return out
 }
 
-// cycleSort advances the active pane through name -> size↓ -> size↑ -> name,
-// keeps the cursor on the same entry when it survives the reorder, and
-// reports the new mode.
+// cycleSort advances the active pane through name -> size↓ -> size↑ ->
+// date↓ -> kind -> name, keeps the cursor on the same entry when it survives
+// the reorder, and reports the new mode.
 func (m *Model) cycleSort(pane int) fs.SortMode {
 	// Remember the selected entry so the cursor can follow it across the
 	// reorder instead of jumping to an unrelated row. The ".." row is not an
@@ -303,10 +304,12 @@ func (m *Model) cycleSort(pane int) fs.SortMode {
 	return next
 }
 
-// visibleFiles returns the pane's listing after filtering.
+// visibleFiles returns the pane's listing after hiding dotfiles and filtering.
 //
-// With no filter active the pane's own backing slice is returned directly:
-// copying the listing on every frame and on every key press was #108's cost.
+// With hiding off and no filter active the pane's own backing slice is
+// returned directly: copying the listing on every frame and on every key press
+// was #108's cost. Hiding dotfiles allocates a slice of its own, and filtering
+// allocates in nav.FilterEntries, so either is independent of the raw listing.
 // An audit of every caller — the two paneViews draws and the debug count in
 // view.go, mouse hit-testing and drag state, keys.go, operations.go, the
 // context menu, preview.go, state.go, and the reload/receipt paths in
@@ -316,29 +319,65 @@ func (m *Model) cycleSort(pane int) fs.SortMode {
 // The raw listing itself is never sorted in place: applySort replaces it with
 // sortEntriesCopy, and a directory load assigns a fresh slice.
 //
-// Filtering allocates its own slice in nav.FilterEntries, so a filtered result
-// is independent of the raw listing. A future caller that needs to sort or
-// modify the returned entries must copy first: the unfiltered slice belongs to
-// the model, Model is copied by value on every update, and an in-place write
-// would leak out of a failed update into the state crash recovery restores.
+// Hiding and filtering compose: dotfiles are removed first, then the substring
+// filter runs over what remains (the two predicates are independent, so the
+// order gives the same rows). A future caller that needs to sort or modify the
+// returned entries must copy first: the unfiltered slice belongs to the model,
+// Model is copied by value on every update, and an in-place write would leak
+// out of a failed update into the state crash recovery restores.
 func (m Model) visibleFiles(pane int) []fs.Entry {
 	files := m.rawFiles(pane)
-	if filter := m.filterOf(pane); filter != "" {
-		return nav.FilterEntries(files, filter)
+	filter := m.filterOf(pane)
+	if !m.hideDotfiles {
+		if filter != "" {
+			return nav.FilterEntries(files, filter)
+		}
+		return files
 	}
-	return files
+	visible := make([]fs.Entry, 0, len(files))
+	for _, f := range files {
+		if !strings.HasPrefix(f.Name, ".") {
+			visible = append(visible, f)
+		}
+	}
+	if filter != "" {
+		return nav.FilterEntries(visible, filter)
+	}
+	return visible
 }
 
-// visibleCount is how many rows the pane's listing has after filtering,
-// without allocating to find out.
+// visibleCount is how many rows the pane's listing has after hiding and
+// filtering, without allocating to find out.
 //
-// With no filter the raw length answers it; with one, the filtered listing is
-// built (its allocation belongs to the filter) and measured.
+// With neither active the raw length answers it; with either on, the visible
+// listing is built (its allocation belongs to the hide/filter) and measured.
 func (m Model) visibleCount(pane int) int {
-	if m.filterOf(pane) == "" {
+	if m.filterOf(pane) == "" && !m.hideDotfiles {
 		return len(m.rawFiles(pane))
 	}
 	return len(m.visibleFiles(pane))
+}
+
+// toggleDotfiles flips whether the panes hide entries whose names start with a
+// dot. It is view-only state like the sort mode: the rows on screen are read,
+// not acted on, so it is allowed while a load is pending. The cursor follows
+// the selected entry when it survives the toggle and clamps otherwise.
+func (m *Model) toggleDotfiles() {
+	pane := m.activePane
+	selected := ""
+	if files := m.visibleFiles(pane); m.rawCursor(pane) >= 0 && m.rawCursor(pane) < len(files) {
+		selected = files[m.rawCursor(pane)].Path
+	}
+	m.hideDotfiles = !m.hideDotfiles
+	if selected != "" {
+		for i, f := range m.visibleFiles(pane) {
+			if f.Path == selected {
+				m.setCursor(pane, i)
+				break
+			}
+		}
+	}
+	m.clampCursor(pane)
 }
 
 // parentCursor is the cursor position that means the pane is on its ".." row:

@@ -97,7 +97,7 @@ func TestThemeReloadInvalidatesTheRenderedPreview(t *testing.T) {
 	m.previewPath = ""
 
 	// Draw the empty preview and let the cache keep the frame.
-	m.previewRender.put("", m.previewVersion, m.width, m.height, "frame in the old palette")
+	m.previewRender.put("", m.previewVersion, m.width, m.height, 0, "frame in the old palette")
 
 	before := m.previewVersion
 	updated, _ := m.Update(themeReloadedMsg{theme: m.theme})
@@ -106,7 +106,7 @@ func TestThemeReloadInvalidatesTheRenderedPreview(t *testing.T) {
 	if m.previewVersion == before {
 		t.Fatal("the theme reload did not move the preview version")
 	}
-	if _, ok := m.previewRender.get("", m.previewVersion, m.width, m.height); ok {
+	if _, ok := m.previewRender.get("", m.previewVersion, m.width, m.height, 0); ok {
 		t.Fatal("the frame drawn in the old palette is still served after a theme reload")
 	}
 }

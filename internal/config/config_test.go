@@ -111,3 +111,47 @@ func TestLoadCarriesMouse(t *testing.T) {
 		t.Error("Load should turn the mouse off when OMAKAIJU_NO_MOUSE says so")
 	}
 }
+
+// OMAKAIJU_HIDE_DOTFILES starts the listing with dotfiles hidden. It follows
+// the same parsing convention as the other bool-ish environment switches:
+// empty or false keeps them visible, true hides them, and an unparseable value
+// is taken as a request to hide them.
+func TestHideDotfilesFromEnv(t *testing.T) {
+	cases := []struct {
+		value string
+		want  bool
+	}{
+		{"", false},
+		{"1", true},
+		{"true", true},
+		{"TRUE", true},
+		{"0", false},
+		{"false", false},
+		{"off", true},
+		{"yes", true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.value, func(t *testing.T) {
+			t.Setenv(hideDotfilesEnv, tc.value)
+			if got := hideDotfilesEnabled(); got != tc.want {
+				t.Errorf("hideDotfilesEnabled() with %s=%q = %v, want %v", hideDotfilesEnv, tc.value, got, tc.want)
+			}
+		})
+	}
+}
+
+// Load has to carry the environment setting into the config the app reads at
+// startup.
+func TestLoadCarriesHideDotfiles(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(hideDotfilesEnv, "1")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.HideDotfiles {
+		t.Error("Load should set HideDotfiles when OMAKAIJU_HIDE_DOTFILES is on")
+	}
+}
