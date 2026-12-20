@@ -69,19 +69,49 @@ func (m Model) cancelCopy() (tea.Model, tea.Cmd) {
 		_ = copier.Close()
 	}()
 	m.finishCopy()
+	m.restoreClipboard(clipboard)
 
+	m.opResult = verb + " cancelled"
 	if len(marks) > 0 {
-		pending := make([]string, 0, len(marks))
-		for path := range marks {
+		// Checking which marked sources are still on disk is a stat per
+		// marked entry. It runs in a command; the receipt puts back the
+		// ones that did not leave and then dispatches the pane reload.
+		return m, restoreCanceledMarksCmd(marks)
+	}
+	return m, m.reloadPanesCmd()
+}
+
+// cancelMarksResultMsg reports which marked entries a cancelled transfer left
+// at their sources. The receipt restores those marks and reloads the panes.
+type cancelMarksResultMsg struct {
+	marks   map[string]fs.Entry
+	pending []string
+}
+
+// restoreCanceledMarksCmd checks off the event loop which sources a cancelled
+// transfer still has on disk. A move renames entries away as they land, so
+// only the ones still at their source may be marked again for another try.
+func restoreCanceledMarksCmd(marks map[string]fs.Entry) tea.Cmd {
+	// Snapshot the metadata so the command goroutine reads its own map.
+	snapshot := make(map[string]fs.Entry, len(marks))
+	for path, entry := range marks {
+		snapshot[path] = entry
+	}
+	return safeCmd("cancel-marks", func() tea.Msg {
+		pending := make([]string, 0, len(snapshot))
+		for path := range snapshot {
 			if _, err := os.Stat(path); err == nil {
 				pending = append(pending, path)
 			}
 		}
-		m.restoreMarks(marks, pending)
-	}
-	m.restoreClipboard(clipboard)
+		return cancelMarksResultMsg{marks: snapshot, pending: pending}
+	})
+}
 
-	m.opResult = verb + " cancelled"
+// applyCanceledMarks puts back the marks a cancel found still on disk and
+// resumes the pane reload the cancel asked for.
+func (m Model) applyCanceledMarks(msg cancelMarksResultMsg) (tea.Model, tea.Cmd) {
+	m.restoreMarks(msg.marks, msg.pending)
 	return m, m.reloadPanesCmd()
 }
 

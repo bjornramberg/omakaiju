@@ -17,6 +17,10 @@ import (
 type pastePlan struct {
 	clipboard Clipboard
 	target    string
+	// pane is the pane whose cursor the copy lands under when it finishes.
+	// It is the pane the paste started in, kept here so the answer and the
+	// background check restore the cursor in the pane that asked.
+	pane      int
 	conflicts []string
 	skipped   int
 }
@@ -67,19 +71,51 @@ func (m Model) handlePaste() (tea.Model, tea.Cmd) {
 		}
 	}
 
-	conflicts := pasteConflicts(m.clipboard.Files, targetPath)
-	if len(conflicts) > 0 {
-		m.pastePlan = &pastePlan{
-			clipboard: m.clipboard,
+	// Looking for a destination name already taken is disk work (Lstat and
+	// SameFile), so it runs in a command; the receipt shows the question or
+	// starts the copy once the answer is known.
+	return m, pasteConflictsCmd(m.clipboard, targetPath, m.activePane)
+}
+
+// pasteConflictsMsg reports the destination names a staged paste would land
+// on top of. The receipt either asks the overwrite question or starts the
+// copy. The staged clipboard, target and pane travel with it so the decision
+// is made for the paste that asked, not for whatever is staged when it lands.
+type pasteConflictsMsg struct {
+	clipboard Clipboard
+	target    string
+	pane      int
+	conflicts []string
+}
+
+// pasteConflictsCmd checks for destination conflicts off the event loop.
+func pasteConflictsCmd(clipboard Clipboard, targetPath string, pane int) tea.Cmd {
+	return safeCmd("paste-conflicts", func() tea.Msg {
+		return pasteConflictsMsg{
+			clipboard: clipboard,
 			target:    targetPath,
-			conflicts: conflicts,
+			pane:      pane,
+			conflicts: pasteConflicts(clipboard.Files, targetPath),
+		}
+	})
+}
+
+// applyPasteConflicts handles the conflict check's receipt. A taken name asks
+// the overwrite question with the clipboard still armed; a free destination
+// starts the copy.
+func (m Model) applyPasteConflicts(msg pasteConflictsMsg) (tea.Model, tea.Cmd) {
+	if len(msg.conflicts) > 0 {
+		m.pastePlan = &pastePlan{
+			clipboard: msg.clipboard,
+			target:    msg.target,
+			pane:      msg.pane,
+			conflicts: msg.conflicts,
 		}
 		m.confirmPaste = true
 		m.opResult = ""
 		return m, nil
 	}
-
-	return m.startClipboardCopy(m.clipboard.Files, targetPath, 0, 0)
+	return m.startClipboardCopy(msg.clipboard.Files, msg.target, msg.pane, 0, 0)
 }
 
 // pasteConflictQuestion names the choice without pretending the answer is
@@ -117,7 +153,7 @@ func pasteConflicts(files []fs.Entry, target string) []string {
 // startClipboardCopy dispatches a staged copy after the destination question,
 // if any, has been answered. files is the selection that will actually run;
 // skipped and replaced describe what the chosen answer left out or replaced.
-func (m Model) startClipboardCopy(files []fs.Entry, targetPath string, skipped, replaced int) (tea.Model, tea.Cmd) {
+func (m Model) startClipboardCopy(files []fs.Entry, targetPath string, pane, skipped, replaced int) (tea.Model, tea.Cmd) {
 	names := make([]string, 0, len(files))
 	for _, f := range files {
 		names = append(names, f.Name)
@@ -133,7 +169,7 @@ func (m Model) startClipboardCopy(files []fs.Entry, targetPath string, skipped, 
 	m.copySkipped = skipped
 	m.copyReplaced = replaced
 	m.copyGen++
-	m.restoreLanded(m.activePane, names)
+	m.restoreLanded(pane, names)
 	m.opResult = fmt.Sprintf("copying %d file(s)...", len(names))
 	return m, pasteCopyCmd(files, targetPath, m.copyGen, &clipboard, skipped, replaced)
 }
@@ -151,7 +187,7 @@ func (m Model) handleConfirmPaste(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch keyID(msg) {
 	case "o", "O":
 		m.closePastePrompt()
-		return m.startClipboardCopy(plan.clipboard.Files, plan.target, plan.skipped, len(plan.conflicts))
+		return m.startClipboardCopy(plan.clipboard.Files, plan.target, plan.pane, plan.skipped, len(plan.conflicts))
 	case "s", "S":
 		files := withoutPasteConflicts(plan.clipboard.Files, plan.conflicts)
 		m.closePastePrompt()
@@ -159,10 +195,10 @@ func (m Model) handleConfirmPaste(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.opResult = fmt.Sprintf("skipped %d existing file(s)", len(plan.conflicts))
 			return m, nil
 		}
-		return m.startClipboardCopy(files, plan.target, plan.skipped+len(plan.conflicts), 0)
+		return m.startClipboardCopy(files, plan.target, plan.pane, plan.skipped+len(plan.conflicts), 0)
 	case "k", "K":
 		m.closePastePrompt()
-		return m.startKeepBoth(plan)
+		return m, keepBothCmd(plan)
 	case "n", "N", "esc", "enter":
 		m.closePastePrompt()
 		m.opResult = "paste cancelled"
@@ -195,37 +231,58 @@ func withoutPasteConflicts(files []fs.Entry, conflicts []string) []fs.Entry {
 	return kept
 }
 
-// startKeepBoth copies each entry under a new name instead of replacing what
-// is already there. The new names are chosen before the command runs so the
-// cursor can land on them, and the copy itself checks the disk again as it
-// writes.
-func (m Model) startKeepBoth(plan *pastePlan) (tea.Model, tea.Cmd) {
-	files := plan.clipboard.Files
-	items := make([]opItem, 0, len(files))
-	landed := make([]string, 0, len(files))
-	for _, file := range files {
-		dst := uniqueDestination(filepath.Join(plan.target, file.Name), file.IsDir)
-		name := filepath.Base(dst)
-		items = append(items, opItem{name: name, src: file.Path, dst: dst})
-		landed = append(landed, name)
-	}
+// keepBothReadyMsg reports the free names chosen for a keep-both paste. The
+// receipt starts the copy with them, or the plan could not reach a name check
+// without blocking the event loop.
+type keepBothReadyMsg struct {
+	clipboard Clipboard
+	pane      int
+	skipped   int
+	items     []opItem
+	landed    []string
+}
 
+// keepBothCmd picks a free destination name for each entry off the event loop:
+// uniqueDestination stats candidate names, which can block on a slow mount.
+func keepBothCmd(plan *pastePlan) tea.Cmd {
 	clipboard := plan.clipboard
+	target := plan.target
+	pane := plan.pane
+	skipped := plan.skipped
+	return safeCmd("paste-keep-both", func() tea.Msg {
+		files := clipboard.Files
+		items := make([]opItem, 0, len(files))
+		landed := make([]string, 0, len(files))
+		for _, file := range files {
+			dst := uniqueDestination(filepath.Join(target, file.Name), file.IsDir)
+			name := filepath.Base(dst)
+			items = append(items, opItem{name: name, src: file.Path, dst: dst})
+			landed = append(landed, name)
+		}
+		return keepBothReadyMsg{clipboard: clipboard, pane: pane, skipped: skipped, items: items, landed: landed}
+	})
+}
+
+// startKeepBothCopy starts the copy once the free names have been chosen. The
+// new names are known before the copy runs so the cursor can land on them, and
+// the copy itself checks the disk again as it writes.
+func (m Model) startKeepBothCopy(msg keepBothReadyMsg) (tea.Model, tea.Cmd) {
+	clipboard := msg.clipboard
 	m.clipboardOn = false
 	m.copyClipboard = &clipboard
-	m.copyFiles = len(files)
-	m.copySkipped = plan.skipped
+	m.copyFiles = len(msg.items)
+	m.copySkipped = msg.skipped
 	m.copyReplaced = 0
 	m.copyGen++
-	m.restoreLanded(m.activePane, landed)
-	m.opResult = fmt.Sprintf("copying %d file(s)...", len(files))
+	m.restoreLanded(msg.pane, msg.landed)
+	m.opResult = fmt.Sprintf("copying %d file(s)...", len(msg.items))
 
 	var warns []fs.MetaWarning
 	// NoReplace: the destination name was chosen as free, but a file that
 	// appears under it before the copy commits must fail this entry, not be
 	// silently overwritten — keep-both promised to preserve what is there.
 	op := func(src, dst string) error { return fs.CopyRecursiveNoReplace(src, dst, &warns) }
-	return m, attachMetaWarnings(batchOpCmd("pasted", items, plan.skipped, nil, &clipboard, op), &warns)
+	return m, attachMetaWarnings(batchOpCmd("pasted", msg.items, msg.skipped, nil, &clipboard, op), &warns)
 }
 
 // uniqueDestination returns path when it is free, or the first free
@@ -263,38 +320,77 @@ func uniqueDestination(path string, isDir bool) string {
 // made the two-step move the clipboard also supports impossible for marks.
 func (m Model) pasteMarks() (tea.Model, tea.Cmd) {
 	targetPath := m.rawPath(m.activePane)
+	// Snapshot the marked set before the command runs: the map belongs to
+	// the model, and the check below reads it in a command goroutine.
+	marked := cloneMarked(m.marked)
+	return m, pasteMarksCmd(targetPath, m.activePane, marked)
+}
 
-	var items []opItem
-	var landed []string
-	var srcs []string
-	marks := make(map[string]fs.Entry, len(m.marked))
-	skipped := 0
-	alreadyHere := 0
-	missing := 0
-	for _, entry := range m.marked {
-		if _, err := os.Stat(entry.Path); err != nil {
-			skipped++
-			missing++
-			continue
-		}
-		dst := filepath.Join(targetPath, entry.Name)
-		if filepath.Clean(dst) == filepath.Clean(entry.Path) {
-			skipped++
-			alreadyHere++
-			continue
-		}
-		items = append(items, opItem{name: entry.Name, src: entry.Path, dst: dst})
-		srcs = append(srcs, entry.Path)
-		landed = append(landed, entry.Name)
-		marks[entry.Path] = entry
-	}
-	dstDir := targetPath
+// pasteMarksReadyMsg carries the entries a marked paste will actually move
+// after the existence check has run. The receipt either reports that nothing
+// was movable or starts the batch move.
+type pasteMarksReadyMsg struct {
+	pane        int
+	target      string
+	items       []opItem
+	landed      []string
+	srcs        []string
+	marks       map[string]fs.Entry
+	skipped     int
+	alreadyHere int
+	missing     int
+}
 
-	if len(items) == 0 {
+// pasteMarksCmd checks the marked entries off the event loop. Entries that
+// vanished from disk, or that already sit in the destination, are skipped so a
+// stale mark cannot fail the whole batch.
+func pasteMarksCmd(targetPath string, pane int, marked map[string]fs.Entry) tea.Cmd {
+	return safeCmd("paste-marks", func() tea.Msg {
+		var items []opItem
+		var landed []string
+		var srcs []string
+		marks := make(map[string]fs.Entry, len(marked))
+		skipped := 0
+		alreadyHere := 0
+		missing := 0
+		for _, entry := range marked {
+			if _, err := os.Stat(entry.Path); err != nil {
+				skipped++
+				missing++
+				continue
+			}
+			dst := filepath.Join(targetPath, entry.Name)
+			if filepath.Clean(dst) == filepath.Clean(entry.Path) {
+				skipped++
+				alreadyHere++
+				continue
+			}
+			items = append(items, opItem{name: entry.Name, src: entry.Path, dst: dst})
+			srcs = append(srcs, entry.Path)
+			landed = append(landed, entry.Name)
+			marks[entry.Path] = entry
+		}
+		return pasteMarksReadyMsg{
+			pane:        pane,
+			target:      targetPath,
+			items:       items,
+			landed:      landed,
+			srcs:        srcs,
+			marks:       marks,
+			skipped:     skipped,
+			alreadyHere: alreadyHere,
+			missing:     missing,
+		}
+	})
+}
+
+// applyPasteMarks handles the marked-paste check's receipt.
+func (m Model) applyPasteMarks(msg pasteMarksReadyMsg) (tea.Model, tea.Cmd) {
+	if len(msg.items) == 0 {
 		// Nothing was consumed, so nothing is cleared. Saying the entries
 		// are already here matches the clipboard path, which keeps its
 		// selection in the same case.
-		if alreadyHere > 0 && missing == 0 {
+		if msg.alreadyHere > 0 && msg.missing == 0 {
 			m.opResult = "already in this directory"
 		} else {
 			m.opResult = "nothing to move"
@@ -303,15 +399,15 @@ func (m Model) pasteMarks() (tea.Model, tea.Cmd) {
 	}
 
 	m.marked = nil
-	m.restoreLanded(m.activePane, landed)
+	m.restoreLanded(msg.pane, msg.landed)
 
 	// The moves have not run yet, so report that they are starting rather
 	// than claiming they are done. The final count comes back in the batch
 	// result once every move has actually been attempted. The marks ride
 	// along so a move that fails can be put back for another try.
-	m.opResult = fmt.Sprintf("moving %d file(s)...", len(items))
-	m.copyMarks = marks
-	m.copySkipped = skipped
+	m.opResult = fmt.Sprintf("moving %d file(s)...", len(msg.items))
+	m.copyMarks = msg.marks
+	m.copySkipped = msg.skipped
 	m.copyGen++
-	return m, startMoveCmd(srcs, dstDir, m.copyGen, marks, skipped)
+	return m, startMoveCmd(msg.srcs, msg.target, m.copyGen, msg.marks, msg.skipped)
 }

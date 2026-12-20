@@ -33,6 +33,21 @@ func trashOne(t *testing.T, dir, name string) {
 	}
 }
 
+// feedCmd executes a command and feeds its message back into the model,
+// returning the model and whatever next command the receipt asked for.
+func feedCmd(t *testing.T, m Model, cmd tea.Cmd) (Model, tea.Cmd) {
+	t.Helper()
+	if cmd == nil {
+		t.Fatal("expected a command, got nil")
+	}
+	msg := cmd()
+	if msg == nil {
+		t.Fatal("command returned a nil message")
+	}
+	updated, next := m.Update(msg)
+	return updated.(Model), next
+}
+
 // assertQuits runs the command and checks that it ends the session.
 func assertQuits(t *testing.T, cmd tea.Cmd) {
 	t.Helper()
@@ -55,7 +70,17 @@ func TestShiftTOpensTheTrashInTheActivePane(t *testing.T) {
 	updated, cmd := m.Update(shiftKey('t'))
 	m = updated.(Model)
 	if cmd == nil {
-		t.Fatal("shift+t should load the trash")
+		t.Fatal("shift+t should check the trash in a command")
+	}
+	// The check itself is off the event loop; its receipt starts the load.
+	msg := cmd()
+	if _, ok := msg.(trashOpenMsg); !ok {
+		t.Fatalf("shift+t dispatched %T, want trashOpenMsg", msg)
+	}
+	updated, loadCmd := m.Update(msg)
+	m = updated.(Model)
+	if loadCmd == nil {
+		t.Fatal("opening an existing trash should load it")
 	}
 
 	root, err := fs.TrashRoot()
@@ -66,7 +91,7 @@ func TestShiftTOpensTheTrashInTheActivePane(t *testing.T) {
 		t.Fatalf("active pane heading to %q, want the trash %q", got, root)
 	}
 
-	updated, _ = m.Update(cmd())
+	updated, _ = m.Update(loadCmd())
 	m = updated.(Model)
 	if got := m.rawPath(m.activePane); got != root {
 		t.Errorf("active pane is at %q, want the trash %q", got, root)
@@ -81,7 +106,16 @@ func TestShiftTWithoutATrashSaysSo(t *testing.T) {
 
 	updated, cmd := m.Update(shiftKey('t'))
 	m = updated.(Model)
-	if cmd != nil {
+	if cmd == nil {
+		t.Fatal("shift+t should check the trash in a command")
+	}
+	msg := cmd()
+	if open, ok := msg.(trashOpenMsg); !ok || !open.noTrash {
+		t.Fatalf("shift+t reported %#v, want a missing trash", msg)
+	}
+	updated, loadCmd := m.Update(msg)
+	m = updated.(Model)
+	if loadCmd != nil {
 		t.Error("shift+t should not load a trash that does not exist")
 	}
 	if got := m.rawPath(m.activePane); got != before {
@@ -101,7 +135,16 @@ func TestQuitWithANonEmptyTrashAsksFirst(t *testing.T) {
 
 	updated, cmd := m.Update(key('q'))
 	m = updated.(Model)
-	if cmd != nil {
+	if cmd == nil {
+		t.Fatal("quitting should check the trash in a command")
+	}
+	msg := cmd()
+	if _, ok := msg.(trashCountMsg); !ok {
+		t.Fatalf("quit dispatched %T, want trashCountMsg", msg)
+	}
+	updated, next := m.Update(msg)
+	m = updated.(Model)
+	if next != nil {
 		t.Fatal("the app quit before the trash question was answered")
 	}
 	if !m.confirmEmptyTrash {
@@ -124,8 +167,9 @@ func TestQuitQuestionFitsMinimumWidth(t *testing.T) {
 	m.width, m.height = 44, 24
 	trashOne(t, dir, "alpha.txt")
 
-	updated, _ := m.Update(key('q'))
+	updated, cmd := m.Update(key('q'))
 	m = updated.(Model)
+	m, _ = feedCmd(t, m, cmd)
 
 	view := plainView.ReplaceAllString(m.View().Content, "")
 	if !strings.Contains(view, "Empty the trash before quitting?") {
@@ -142,10 +186,11 @@ func TestQuitEnterLeavesTheTrashAlone(t *testing.T) {
 	m, dir := trashModel(t)
 	trashOne(t, dir, "alpha.txt")
 
-	updated, _ := m.Update(key('q'))
+	updated, cmd := m.Update(key('q'))
 	m = updated.(Model)
+	m, _ = feedCmd(t, m, cmd)
 
-	_, cmd := m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+	_, cmd = m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
 	assertQuits(t, cmd)
 
 	entries, err := fs.ListTrash()
@@ -162,14 +207,27 @@ func TestQuitAnsweringYesEmptiesTheTrash(t *testing.T) {
 	m, dir := trashModel(t)
 	trashOne(t, dir, "alpha.txt")
 
-	updated, _ := m.Update(key('q'))
+	updated, cmd := m.Update(key('q'))
 	m = updated.(Model)
+	m, _ = feedCmd(t, m, cmd)
 
-	updated, cmd := m.Update(key('y'))
+	updated, cmd = m.Update(key('y'))
 	m = updated.(Model)
-	assertQuits(t, cmd)
 	if m.confirmEmptyTrash {
 		t.Error("the question should be closed after the answer")
+	}
+	if cmd == nil {
+		t.Fatal("answering yes should empty the trash in a command")
+	}
+	msg := cmd()
+	if _, ok := msg.(emptyTrashResultMsg); !ok {
+		t.Fatalf("answering yes dispatched %T, want emptyTrashResultMsg", msg)
+	}
+	updated, quitCmd := m.Update(msg)
+	m = updated.(Model)
+	assertQuits(t, quitCmd)
+	if m.opResult != "trash emptied" {
+		t.Errorf("opResult = %q, want %q", m.opResult, "trash emptied")
 	}
 
 	entries, err := fs.ListTrash()
@@ -197,10 +255,11 @@ func TestQuitAnsweringNoLeavesTheTrashAlone(t *testing.T) {
 			m, dir := trashModel(t)
 			trashOne(t, dir, "alpha.txt")
 
-			updated, _ := m.Update(key('q'))
+			updated, cmd := m.Update(key('q'))
 			m = updated.(Model)
+			m, _ = feedCmd(t, m, cmd)
 
-			updated, cmd := m.Update(answer.msg)
+			updated, cmd = m.Update(answer.msg)
 			m = updated.(Model)
 			assertQuits(t, cmd)
 			if m.confirmEmptyTrash {
@@ -246,7 +305,11 @@ func TestQuitWithAnEmptyTrashAsksNothing(t *testing.T) {
 
 			updated, cmd := m.Update(key('q'))
 			m = updated.(Model)
-			assertQuits(t, cmd)
+			if cmd == nil {
+				t.Fatal("quitting should check the trash in a command")
+			}
+			m, quitCmd := feedCmd(t, m, cmd)
+			assertQuits(t, quitCmd)
 			if m.confirmEmptyTrash {
 				t.Error("an empty trash should not be asked about")
 			}
@@ -290,15 +353,21 @@ func TestQuitReportsAFailedEmptyAndStillQuits(t *testing.T) {
 		t.Fatalf("test setup: ListTrash returned %d entries, want 1", len(entries))
 	}
 
-	updated, _ := m.Update(key('q'))
+	updated, cmd := m.Update(key('q'))
 	m = updated.(Model)
+	m, _ = feedCmd(t, m, cmd)
 	if !m.confirmEmptyTrash {
 		t.Fatal("the question should be asked when the trash is not empty")
 	}
 
-	updated, cmd := m.Update(key('y'))
+	updated, cmd = m.Update(key('y'))
 	m = updated.(Model)
-	assertQuits(t, cmd)
+	if cmd == nil {
+		t.Fatal("answering yes should empty the trash in a command")
+	}
+	updated, quitCmd := feedCmd(t, m, cmd)
+	m = updated.(Model)
+	assertQuits(t, quitCmd)
 	if m.opErr == nil {
 		t.Error("a trash that cannot be emptied must be reported")
 	} else if !strings.Contains(m.opErr.Error(), "empty trash") {

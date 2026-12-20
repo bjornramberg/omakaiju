@@ -185,8 +185,7 @@ func TestPasteMarksInOwnDirectoryKeepsMarks(t *testing.T) {
 		t.Fatalf("setup: marked = %d, want 1", len(m.marked))
 	}
 
-	updated, _ = m.Update(shiftKey('v'))
-	m = updated.(Model)
+	m, _ = pasteNow(t, m)
 
 	if m.opResult != "already in this directory" {
 		t.Errorf("opResult = %q, want %q", m.opResult, "already in this directory")

@@ -50,11 +50,22 @@ func filterFuzzyCmd(query string, files []string, gen int) tea.Cmd {
 	})
 }
 
+// cancelFuzzy stops the walk in flight, if any, and forgets its cancel
+// function. Closing the finder or starting another walk calls it so a walk of
+// a large tree stops instead of finishing for a panel that is gone.
+func (m *Model) cancelFuzzy() {
+	if m.fuzzyCancel != nil {
+		m.fuzzyCancel()
+		m.fuzzyCancel = nil
+	}
+}
+
 // clearFuzzy drops the walk tree and filtered results and hands the memory
 // back to the runtime in the background. The finder is allowed to be
 // expensive while it runs; nil-ing on close lets the GC reclaim the heap.
 // Called on esc and on enter (selection), the two ways a search ends.
 func (m *Model) clearFuzzy() {
+	m.cancelFuzzy()
 	m.fuzzyActive = false
 	m.fuzzyInput = ""
 	// Drop the slices instead of clearing them. Model is copied by value on

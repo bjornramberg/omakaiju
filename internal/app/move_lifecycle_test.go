@@ -26,8 +26,7 @@ func startMarkedMove(t *testing.T, m Model, name string) (Model, tea.Cmd) {
 	updated, _ = m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab}))
 	m = updated.(Model)
 
-	updated, cmd := m.Update(shiftKey('v'))
-	return updated.(Model), cmd
+	return pasteNow(t, m)
 }
 
 // A same-filesystem move is a rename, so there is nothing to draw a progress

@@ -22,10 +22,12 @@ import (
 // set, the file slices, and the fuzzy finder's result and walk slices. The
 // handlers that change those copy or replace them first (handleMove and
 // restoreMarks for the marks, applySort for the listing, clearFuzzy for the
-// finder), and visibleFiles never hands out the model's own array. That is
-// what makes the state this method holds genuinely untouched by a panic in
-// update: returning it is exactly the state the user was in before the
-// keypress that triggered the fault.
+// finder), and visibleFiles hands out the model's own listing only as a
+// read-only view — an audit of its callers confirms none sorts or writes it,
+// while a filter allocates its own slice. That is what makes the state this
+// method holds genuinely untouched by a panic in update: returning it is
+// exactly the state the user was in before the keypress that triggered the
+// fault.
 func (m Model) Update(msg tea.Msg) (model tea.Model, cmd tea.Cmd) {
 	model = m
 	defer func() {
@@ -73,8 +75,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// cleared: without this the request outlives its load, and a
 		// later change to the same file is mistaken for work that is
 		// still running and never picked up.
-		if m.previewPending == (previewRequest{path: msg.path, stamp: msg.stamp, version: msg.version}) {
+		if m.previewPending == (previewRequest{path: msg.path, version: msg.version}) {
 			m.previewPending = previewRequest{}
+			m.cancelPreview()
 		}
 		// The preview moved on while this was being gathered: the cursor
 		// went elsewhere, the file changed, or the palette was reloaded.
@@ -84,26 +87,42 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.version != m.previewVersion {
 			return m, nil
 		}
-		// The request this result answers is the current one, so it is no
-		// longer in flight.
-		m.previewPending = previewRequest{}
 		// The cursor may have moved on while the preview was being
 		// gathered. A preview for a file the user is no longer on is
 		// stale, and showing it would put the wrong file in the panel.
 		if msg.path != m.previewPath {
 			return m, nil
 		}
-		// The file changed again while it was being read. The content just
-		// gathered is already out of date, so ask for the current version
-		// instead of displaying it.
-		if msg.stamp != m.previewStamp {
-			return m, m.updatePreview()
+		dirty := m.previewDirty
+		m.previewDirty = false
+		// The load found the file still at the stamp whose content is already
+		// on screen (or cached). There is nothing to redraw; if another
+		// update arrived while it was checking, run that check now instead
+		// of trusting a stamp read before it.
+		if msg.stamp != "" && msg.stamp == m.previewStamp &&
+			m.previewCachePath == msg.path && m.previewCacheStamp == msg.stamp {
+			m.previewLoading = false
+			if dirty {
+				return m, m.startPreviewLoad(msg.path)
+			}
+			return m, nil
 		}
+		// The request this result answers is the current one, and its stamp
+		// is the file version now on screen: adopt both. Moving the version
+		// on invalidates any older result still in flight and the cached
+		// rendered frame.
+		m.previewPath = msg.path
+		m.previewStamp = msg.stamp
 		m.previewContent = msg.content
 		m.previewCachePath = msg.path
 		m.previewCacheStamp = msg.stamp
 		m.previewVersion++
 		m.previewLoading = false
+		if dirty {
+			// A newer change arrived while this was being gathered. Its
+			// check starts now; at most one load stays in flight.
+			return m, m.startPreviewLoad(msg.path)
+		}
 		return m, nil
 
 	case tea.WindowSizeMsg:
@@ -381,10 +400,15 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// frame the old palette produced.
 		m.previewCachePath = ""
 		m.previewCacheStamp = ""
+		m.previewStamp = ""
 		m.previewVersion++
 		// The load still in flight, if any, belongs to the old version and
-		// cannot be used; the request for the new one replaces it.
+		// cannot be used; the request for the new one replaces it, and the
+		// old one is cancelled so it stops instead of highlighting the rest
+		// of the file in a palette nobody will see.
 		m.previewPending = previewRequest{}
+		m.previewDirty = false
+		m.cancelPreview()
 		// Re-arm: the previous wait command has returned, so listening must be
 		// resumed or only the first reload would ever take effect.
 		return m, tea.Batch(m.updatePreview(), m.waitThemeCmd())
@@ -452,6 +476,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.root != m.fuzzyRoot {
 			return m, nil
 		}
+		m.cancelFuzzy()
 		m.fuzzyAllFiles = msg.files
 		m.fuzzyLoading = false
 		m.fuzzyTruncated = msg.truncated
@@ -459,6 +484,52 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// running can be applied now.
 		cmd, _ := m.refilterFuzzy()
 		return m, cmd
+
+	case trashOpenMsg:
+		if msg.err != nil {
+			m.opErr = msg.err
+			return m, nil
+		}
+		if msg.noTrash {
+			m.opResult = "no trash yet at " + msg.root
+			return m, nil
+		}
+		return m, m.beginLoad(msg.pane, msg.root)
+
+	case trashCountMsg:
+		m.quitPending = false
+		if msg.err != nil {
+			m.opErr = fmt.Errorf("trash: %w", msg.err)
+			return m.quit()
+		}
+		if msg.count == 0 {
+			return m.quit()
+		}
+		m.confirmEmptyTrash = true
+		return m, nil
+
+	case emptyTrashResultMsg:
+		m.quitPending = false
+		if msg.err != nil {
+			// The user asked to quit; a trash that will not empty is
+			// reported and does not keep the session alive.
+			m.opErr = fmt.Errorf("empty trash: %w", msg.err)
+		} else {
+			m.opResult = "trash emptied"
+		}
+		return m.quit()
+
+	case pasteConflictsMsg:
+		return m.applyPasteConflicts(msg)
+
+	case keepBothReadyMsg:
+		return m.startKeepBothCopy(msg)
+
+	case pasteMarksReadyMsg:
+		return m.applyPasteMarks(msg)
+
+	case cancelMarksResultMsg:
+		return m.applyCanceledMarks(msg)
 
 	case tea.KeyMsg:
 		return m.handleKey(msg)

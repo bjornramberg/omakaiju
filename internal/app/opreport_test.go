@@ -230,8 +230,7 @@ func TestPasteDoesNotClaimSuccessBeforeMovesRun(t *testing.T) {
 	updated, _ := m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab}))
 	m = updated.(Model)
 
-	updated, cmd := m.Update(shiftKey('v'))
-	m = updated.(Model)
+	m, cmd := pasteNow(t, m)
 
 	if m.opResult != "moving 2 file(s)..." {
 		t.Errorf("opResult = %q, want the in-flight progress notice", m.opResult)
@@ -558,8 +557,7 @@ func TestFailedSameFileMoveKeepsMarkAndReportsError(t *testing.T) {
 	updated, _ = m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab}))
 	m = updated.(Model)
 
-	updated, cmd := m.Update(shiftKey('v'))
-	m = updated.(Model)
+	m, cmd := pasteNow(t, m)
 
 	// The selection is consumed while the batch runs, and comes back on
 	// failure rather than being lost.
@@ -641,8 +639,7 @@ func TestFailedPasteReArmsClipboard(t *testing.T) {
 	updated, _ := m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab}))
 	m = updated.(Model)
 
-	updated, cmd := m.Update(shiftKey('v'))
-	m = updated.(Model)
+	m, cmd := pasteNow(t, m)
 
 	if m.clipboardOn {
 		t.Fatal("the clipboard should be disarmed while the paste runs")
@@ -684,8 +681,7 @@ func TestFailedLargeCopyReArmsClipboard(t *testing.T) {
 	updated, _ := m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab}))
 	m = updated.(Model)
 
-	updated, cmd := m.Update(shiftKey('v'))
-	m = updated.(Model)
+	m, cmd := pasteNow(t, m)
 	if m.clipboardOn {
 		t.Fatal("the clipboard should be disarmed while the copy runs")
 	}
@@ -765,8 +761,7 @@ func TestLargeDirectoryPasteUsesProgressAndLandsUnderItsName(t *testing.T) {
 	updated, _ := m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab}))
 	m = updated.(Model)
 
-	updated, cmd := m.Update(shiftKey('v'))
-	m = updated.(Model)
+	m, cmd := pasteNow(t, m)
 
 	if m.copyFiles != 1 {
 		t.Fatalf("copyFiles = %d, want 1; a 2 MiB directory should use the progress copier", m.copyFiles)
@@ -835,7 +830,16 @@ func TestCancelRestoresMarksStillOnDisk(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	updated, _ = m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEscape}))
+	updated, cmd := m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEscape}))
+	m = updated.(Model)
+	if cmd == nil {
+		t.Fatal("cancelling with marks should dispatch the mark-restore command")
+	}
+	msg := cmd()
+	if _, ok := msg.(cancelMarksResultMsg); !ok {
+		t.Fatalf("cancel dispatched %T, want cancelMarksResultMsg", msg)
+	}
+	updated, _ = m.Update(msg)
 	m = updated.(Model)
 
 	if m.opResult != "copy cancelled" {
@@ -868,8 +872,7 @@ func TestCancelReArmsClipboard(t *testing.T) {
 	updated, _ := m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab}))
 	m = updated.(Model)
 
-	updated, cmd := m.Update(shiftKey('v'))
-	m = updated.(Model)
+	m, cmd := pasteNow(t, m)
 	start, ok := cmd().(copyProgressMsg)
 	if !ok {
 		t.Fatal("a large file should start the progress copier")

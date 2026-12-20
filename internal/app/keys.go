@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -216,7 +217,12 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.fuzzySpinner = 0
 		m.fuzzySpinning = false
 		m.fuzzyGen++
-		return m, loadFuzzyFilesCmd(root)
+		// A walk still running from an earlier open is work for a finder
+		// that is gone; cancel it before starting the new root's walk.
+		m.cancelFuzzy()
+		ctx, cancel := context.WithCancel(context.Background())
+		m.fuzzyCancel = cancel
+		return m, loadFuzzyFilesCmd(ctx, root)
 	case nav.ActionFilter:
 		m.mode = inputFilter
 		m.inputBuf = ""

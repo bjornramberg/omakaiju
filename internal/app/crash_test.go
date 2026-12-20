@@ -160,18 +160,22 @@ func TestApplySortLeavesTheCallersSliceAlone(t *testing.T) {
 	}
 }
 
-// The listing handed to callers must not be the model's own array, or a
-// caller could change the pre-update state through it.
-func TestVisibleFilesDoesNotExposeTheModelsArray(t *testing.T) {
+// A filtered listing is the filter's own slice, so a caller that changed it
+// cannot change the model's raw backing array. The unfiltered listing is
+// handed out directly as a read-only view (see visibleFiles).
+func TestFilteredVisibleFilesDoesNotExposeTheModelsArray(t *testing.T) {
 	m, _ := fixture(t)
+	m.leftFilter = "a"
 
 	files := m.visibleFiles(0)
 	if len(files) == 0 {
-		t.Fatal("the fixture listing is empty")
+		t.Fatal("the filtered fixture listing is empty")
 	}
 	files[0] = fs.Entry{Name: "hijacked"}
-	if m.leftFiles[0].Name == "hijacked" {
-		t.Error("visibleFiles handed out the model's backing array")
+	for _, entry := range m.leftFiles {
+		if entry.Name == "hijacked" {
+			t.Error("filtered visibleFiles handed out the model's backing array")
+		}
 	}
 }
 

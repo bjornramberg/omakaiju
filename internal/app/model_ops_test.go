@@ -659,8 +659,7 @@ func TestMoveToAnotherFilesystemCopiesAndReports(t *testing.T) {
 	updated, _ = m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab}))
 	m = updated.(Model)
 
-	updated, cmd := m.Update(shiftKey('v'))
-	m = updated.(Model)
+	m, cmd := pasteNow(t, m)
 
 	m = runTransfer(t, m, cmd)
 
@@ -706,8 +705,7 @@ func TestMoveToAnotherFilesystemThatFailsKeepsTheSource(t *testing.T) {
 	}
 	defer os.Chmod(dst, 0o755)
 
-	updated, cmd := m.Update(shiftKey('v'))
-	m = updated.(Model)
+	m, cmd := pasteNow(t, m)
 
 	m = runTransfer(t, m, cmd)
 
@@ -744,8 +742,7 @@ func TestMoveWithoutPermissionIsReportedAndKeepsTheMark(t *testing.T) {
 	}
 	defer os.Chmod(dst, 0o755)
 
-	updated, cmd := m.Update(shiftKey('v'))
-	m = updated.(Model)
+	m, cmd := pasteNow(t, m)
 
 	m = runTransfer(t, m, cmd)
 
@@ -822,8 +819,7 @@ func TestPasteMovesMarkedSetToOtherPane(t *testing.T) {
 	updated, _ := m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab}))
 	m = updated.(Model)
 
-	updated, cmd := m.Update(shiftKey('v'))
-	m = updated.(Model)
+	m, cmd := pasteNow(t, m)
 	if cmd == nil {
 		t.Fatal("paste should return move commands")
 	}
@@ -869,8 +865,7 @@ func TestPasteSkipsStaleMarks(t *testing.T) {
 	updated, _ = m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab}))
 	m = updated.(Model)
 
-	updated, cmd := m.Update(shiftKey('v'))
-	m = updated.(Model)
+	m, cmd := pasteNow(t, m)
 
 	// The move has been dispatched but has not run, so it must not claim a
 	// result yet.
@@ -899,8 +894,7 @@ func TestPasteSkipsEntryAlreadyInTarget(t *testing.T) {
 	// paste has nothing to redistribute. The marks must survive: they are
 	// still staged for a paste into the other pane, exactly as a yanked
 	// selection survives the same case.
-	updated, _ = m.Update(shiftKey('v'))
-	m = updated.(Model)
+	m, _ = pasteNow(t, m)
 
 	if m.opResult != "already in this directory" {
 		t.Errorf("opResult = %q, want %q", m.opResult, "already in this directory")
@@ -950,8 +944,7 @@ func TestPasteLandsCursorOnTheCopiedFile(t *testing.T) {
 	updated, _ := m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab}))
 	m = updated.(Model)
 
-	updated, cmd := m.Update(shiftKey('v'))
-	m = updated.(Model)
+	m, cmd := pasteNow(t, m)
 	requireNoOpErrors(t, runBatch(t, cmd))
 
 	m = loadDir(t, m, 1)
@@ -981,8 +974,7 @@ func TestMarksMoveLandsCursorOnTheMovedSet(t *testing.T) {
 
 	updated, _ = m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab}))
 	m = updated.(Model)
-	updated, cmd := m.Update(shiftKey('v'))
-	m = updated.(Model)
+	m, cmd := pasteNow(t, m)
 	requireNoOpErrors(t, runBatch(t, cmd))
 
 	// The marks come out of a map, so the entry chosen has to be stable
@@ -1006,8 +998,7 @@ func TestCursorMoveBeatsThePasteRestore(t *testing.T) {
 	m = yankCopy(t, m, "beta.txt")
 	updated, _ := m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab}))
 	m = updated.(Model)
-	updated, cmd := m.Update(shiftKey('v'))
-	m = updated.(Model)
+	m, cmd := pasteNow(t, m)
 	requireNoOpErrors(t, runBatch(t, cmd))
 
 	m = loadDir(t, m, 1)
@@ -1045,8 +1036,7 @@ func TestLargeCopyLandsCursorOnTheCopiedFile(t *testing.T) {
 	m = yankCopy(t, m, "big.bin")
 	updated, _ := m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab}))
 	m = updated.(Model)
-	updated, _ = m.Update(shiftKey('v'))
-	m = updated.(Model)
+	m, _ = pasteNow(t, m)
 
 	copier, err := fs.NewCopier([]string{big}, dst)
 	if err != nil {
@@ -1083,8 +1073,7 @@ func TestYankPasteIntoNavigatedSamePane(t *testing.T) {
 	m = yankCopy(t, m, "alpha.txt")
 	m.setPath(0, sub)
 
-	updated, cmd := m.Update(shiftKey('v'))
-	m = updated.(Model)
+	m, cmd := pasteNow(t, m)
 	requireNoOpErrors(t, runBatch(t, cmd))
 
 	if _, err := os.Stat(filepath.Join(sub, "alpha.txt")); err != nil {
@@ -1111,8 +1100,7 @@ func TestYankPasteSameDirectorySkips(t *testing.T) {
 	}
 
 	m = yankCopy(t, m, "alpha.txt")
-	updated, cmd := m.Update(shiftKey('v'))
-	m = updated.(Model)
+	m, cmd := pasteNow(t, m)
 
 	if cmd != nil {
 		t.Error("nothing should be dispatched for a same-directory paste")
@@ -1144,8 +1132,7 @@ func TestYankPasteStillWorksWithoutMarks(t *testing.T) {
 	updated, _ = m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab}))
 	m = updated.(Model)
 
-	updated, cmd := m.Update(shiftKey('v'))
-	m = updated.(Model)
+	m, cmd := pasteNow(t, m)
 
 	if m.opResult != "copying 1 file(s)..." {
 		t.Errorf("opResult = %q, want the in-flight progress notice", m.opResult)
@@ -1165,6 +1152,34 @@ func TestYankPasteStillWorksWithoutMarks(t *testing.T) {
 	}
 }
 
+// pasteNow presses Shift+V and runs the paste's background check, feeding its
+// receipt back into the model the way the event loop does. It returns the
+// model and the command the receipt dispatched (the copy/move, or nil when a
+// question opened or the paste was refused).
+func pasteNow(t *testing.T, m Model) (Model, tea.Cmd) {
+	t.Helper()
+	updated, cmd := m.Update(shiftKey('v'))
+	m = updated.(Model)
+	if cmd == nil {
+		return m, nil
+	}
+	updated, next := m.Update(cmd())
+	return updated.(Model), next
+}
+
+// keepBothNow answers the paste question with keep-both and runs the naming
+// command, returning the model and the copy command it dispatched.
+func keepBothNow(t *testing.T, m Model) (Model, tea.Cmd) {
+	t.Helper()
+	updated, cmd := m.Update(key('k'))
+	m = updated.(Model)
+	if cmd == nil {
+		t.Fatal("keep both should dispatch a plan command")
+	}
+	updated, cmd = m.Update(cmd())
+	return updated.(Model), cmd
+}
+
 // yankCopyIntoDst stages alpha.txt in the left pane, tabs to dst, and pastes.
 func yankCopyIntoDst(t *testing.T, m Model, dst string) (Model, tea.Cmd) {
 	t.Helper()
@@ -1173,8 +1188,7 @@ func yankCopyIntoDst(t *testing.T, m Model, dst string) (Model, tea.Cmd) {
 	m = updated.(Model)
 	updated, _ = m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab}))
 	m = updated.(Model)
-	updated, cmd := m.Update(shiftKey('v'))
-	return updated.(Model), cmd
+	return pasteNow(t, m)
 }
 
 // Pasting over an existing name asks first, and does not touch either file
@@ -1276,8 +1290,7 @@ func TestPasteKeepBothPreservesOriginal(t *testing.T) {
 	}
 
 	m, _ = yankCopyIntoDst(t, m, dst)
-	updated, cmd := m.Update(key('k'))
-	m = updated.(Model)
+	m, cmd := keepBothNow(t, m)
 	msgs := runBatch(t, cmd)
 	requireNoOpErrors(t, msgs)
 	applyOps(t, m, msgs)
@@ -1359,12 +1372,22 @@ func TestArchivePreviewIsCached(t *testing.T) {
 		t.Errorf("cached entries = %v, want hello.txt", m.previewContent.Archive)
 	}
 
-	// Re-running the preview update with the same selection must reuse the
-	// cached listing rather than re-listing the archive.
+	// Re-running the preview update with the same selection stats the file
+	// in the background, but the stamp is unchanged, so the command must not
+	// re-list the archive and the receipt must keep the cached listing.
 	before := m.previewContent.Archive[0].Name
-	if cmd := m.updatePreview(); cmd != nil {
-		t.Error("an unchanged selection should not reload the preview")
+	cmd := m.updatePreview()
+	if cmd == nil {
+		t.Fatal("repeating the update should still check the file's stamp in the background")
 	}
+	msg := cmd()
+	if loaded, ok := msg.(previewLoadedMsg); !ok {
+		t.Fatalf("preview verification returned %T, want previewLoadedMsg", msg)
+	} else if len(loaded.content.Archive) != 0 {
+		t.Error("an unchanged stamp should return without re-listing the archive")
+	}
+	updated, _ := m.Update(msg)
+	m = updated.(Model)
 	if len(m.previewContent.Archive) == 0 || m.previewContent.Archive[0].Name != before {
 		t.Error("archive listing should be reused while the selection is unchanged")
 	}
@@ -1377,6 +1400,9 @@ func TestArchivePreviewIsCached(t *testing.T) {
 	_ = m.View()
 	if len(m.previewContent.Archive) == 0 || m.previewContent.Archive[0].Name != before {
 		t.Error("View should not re-list the archive")
+	}
+	if m.previewPending != (previewRequest{}) {
+		t.Error("the verification result should have cleared the pending load")
 	}
 }
 
@@ -1405,8 +1431,7 @@ func TestSmallCopyUsesBlockingPath(t *testing.T) {
 	m = yankCopy(t, m, "small.bin")
 	updated, _ := m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab}))
 	m = updated.(Model)
-	updated, cmd := m.Update(shiftKey('v'))
-	m = updated.(Model)
+	m, cmd := pasteNow(t, m)
 
 	if m.copier != nil {
 		t.Error("a small copy should not create a progress job")
@@ -1434,8 +1459,7 @@ func TestLargeCopyStartsProgressJob(t *testing.T) {
 	m = yankCopy(t, m, "big.bin")
 	updated, _ := m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyTab}))
 	m = updated.(Model)
-	updated, cmd := m.Update(shiftKey('v'))
-	m = updated.(Model)
+	m, cmd := pasteNow(t, m)
 
 	if m.copier != nil {
 		t.Fatal("the copier should be created by the returned command, not inline")

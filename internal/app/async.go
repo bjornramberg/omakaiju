@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -14,9 +15,15 @@ import (
 	"github.com/fsnotify/fsnotify"
 )
 
-func loadFuzzyFilesCmd(root string) tea.Cmd {
+func loadFuzzyFilesCmd(ctx context.Context, root string) tea.Cmd {
 	return safeCmd("fuzzy-walk", func() tea.Msg {
-		result, _ := fs.WalkDir(root)
+		result, _ := fs.WalkDirCtx(root, ctx)
+		// A cancelled walk belongs to a search the user has moved on from or
+		// closed. Report nothing: a cancelled result must not clear the
+		// loading marker or replace the files of the walk that replaced it.
+		if ctx.Err() != nil {
+			return nil
+		}
 		return fuzzyFilesLoadedMsg{files: result.Files, truncated: result.Truncated, root: root}
 	})
 }
