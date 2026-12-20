@@ -95,7 +95,29 @@ type Model struct {
 	// running in a command. A second quit press while one is in flight must
 	// not start another check racing it.
 	quitPending bool
-	opResult    string
+
+	// trashActive pins the trash overlay open. It is modal like the fuzzy
+	// finder and key list: the keys it claims never reach the panes.
+	trashActive bool
+	// trashLoading marks the window while the home trash listing is being
+	// read in a command, so the overlay says it is loading instead of
+	// looking empty.
+	trashLoading bool
+	// trashEntries are the home trash entries the overlay lists, newest
+	// first as fs.ListTrashAt returns them.
+	trashEntries []fs.TrashEntry
+	trashCursor  int
+	// trashRoot is the home trash directory the current listing came from.
+	trashRoot string
+	// trashGen identifies the current listing run. A listing that lands
+	// after the overlay closed or after a newer reload is stale and dropped.
+	trashGen int
+	// trashConfirmEmpty arms the second step of emptying the home trash
+	// from the overlay: the first Shift+E opens the question, the second
+	// confirms it, and Enter/Esc cancels.
+	trashConfirmEmpty bool
+
+	opResult string
 
 	// marked accumulates entries selected with m for a bulk move to the other
 	// pane. Keyed by absolute path so it survives directory changes.

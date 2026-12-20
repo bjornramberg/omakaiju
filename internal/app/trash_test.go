@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/bjornramberg/omakaiju/internal/fs"
+	"github.com/bjornramberg/omakaiju/internal/ui"
 
 	tea "charm.land/bubbletea/v2"
 )
@@ -61,69 +62,319 @@ func assertQuits(t *testing.T, cmd tea.Cmd) {
 	}
 }
 
-// Shift+T opens the trash in the active pane: once the listing it asks for
-// lands, the pane's path is the trash directory.
-func TestShiftTOpensTheTrashInTheActivePane(t *testing.T) {
-	m, dir := trashModel(t)
-	trashOne(t, dir, "alpha.txt")
-
+// openTrashOverlay presses Shift+T and feeds the listing receipt back, so
+// the overlay is open with its entries loaded.
+func openTrashOverlay(t *testing.T, m Model) Model {
+	t.Helper()
 	updated, cmd := m.Update(shiftKey('t'))
 	m = updated.(Model)
+	if !m.trashActive {
+		t.Fatal("shift+t should open the trash overlay")
+	}
+	if !m.trashLoading {
+		t.Fatal("the overlay should show a loading state until the listing lands")
+	}
 	if cmd == nil {
-		t.Fatal("shift+t should check the trash in a command")
+		t.Fatal("shift+t should read the trash in a command")
 	}
-	// The check itself is off the event loop; its receipt starts the load.
 	msg := cmd()
-	if _, ok := msg.(trashOpenMsg); !ok {
-		t.Fatalf("shift+t dispatched %T, want trashOpenMsg", msg)
+	if _, ok := msg.(trashListMsg); !ok {
+		t.Fatalf("shift+t dispatched %T, want trashListMsg", msg)
 	}
-	updated, loadCmd := m.Update(msg)
+	updated, next := m.Update(msg)
 	m = updated.(Model)
-	if loadCmd == nil {
-		t.Fatal("opening an existing trash should load it")
+	if next != nil {
+		t.Fatalf("listing the trash should not dispatch more work, got %T", next())
 	}
+	if m.trashLoading {
+		t.Fatal("the loading state should clear once the listing lands")
+	}
+	return m
+}
 
+// applyTrashCommands runs a command (flattening batches) and feeds every
+// message back into the model, so a test sees the reloads a receipt asks for.
+func applyTrashCommands(t *testing.T, m Model, cmd tea.Cmd) Model {
+	t.Helper()
+	if cmd == nil {
+		return m
+	}
+	msg := cmd()
+	if msg == nil {
+		return m
+	}
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		for _, c := range batch {
+			m = applyTrashCommands(t, m, c)
+		}
+		return m
+	}
+	updated, _ := m.Update(msg)
+	return updated.(Model)
+}
+
+// seedTrashInfo writes a trash entry with a known origin and deletion date
+// directly, so the overlay can be checked against fixed text.
+func seedTrashInfo(t *testing.T, name, origin, deleted string) {
+	t.Helper()
 	root, err := fs.TrashRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := m.targetPath(m.activePane); got != root {
-		t.Fatalf("active pane heading to %q, want the trash %q", got, root)
+	if err := os.MkdirAll(filepath.Join(root, "info"), 0o700); err != nil {
+		t.Fatal(err)
 	}
-
-	updated, _ = m.Update(loadCmd())
-	m = updated.(Model)
-	if got := m.rawPath(m.activePane); got != root {
-		t.Errorf("active pane is at %q, want the trash %q", got, root)
+	if err := os.MkdirAll(filepath.Join(root, "files"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "files", name), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info := "[Trash Info]\nPath=" + origin + "\nDeletionDate=" + deleted + "\n"
+	if err := os.WriteFile(filepath.Join(root, "info", name+".trashinfo"), []byte(info), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
-// With no trash yet, Shift+T says so instead of navigating to a directory
-// that does not exist.
-func TestShiftTWithoutATrashSaysSo(t *testing.T) {
-	m, _ := trashModel(t)
+// seedTrashOrphan writes a payload with no info record, the crash orphan from
+// #109 whose origin is unknown.
+func seedTrashOrphan(t *testing.T, name string) {
+	t.Helper()
+	root, err := fs.TrashRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "files"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "files", name), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Shift+T opens the modal trash overlay: the active pane stays where it was,
+// a loading state shows until the command lands, and the list names each
+// payload with its origin and deletion date.
+func TestShiftTOpensTrashOverlayWithEntries(t *testing.T) {
+	m, dir := trashModel(t)
+	origin := filepath.Join(dir, "alpha.txt")
+	seedTrashInfo(t, "alpha.txt", origin, "2026-01-02T03:04:05")
 	before := m.rawPath(m.activePane)
 
 	updated, cmd := m.Update(shiftKey('t'))
 	m = updated.(Model)
+	if !m.trashActive || !m.trashLoading {
+		t.Fatalf("setup: trashActive=%v loading=%v, want the overlay loading", m.trashActive, m.trashLoading)
+	}
+	if view := plainView.ReplaceAllString(m.View().Content, ""); !strings.Contains(view, "loading trash") {
+		t.Errorf("the overlay should say it is loading, got:\n%s", view)
+	}
 	if cmd == nil {
-		t.Fatal("shift+t should check the trash in a command")
+		t.Fatal("shift+t should read the trash in a command")
 	}
-	msg := cmd()
-	if open, ok := msg.(trashOpenMsg); !ok || !open.noTrash {
-		t.Fatalf("shift+t reported %#v, want a missing trash", msg)
-	}
-	updated, loadCmd := m.Update(msg)
+	updated, _ = m.Update(cmd())
 	m = updated.(Model)
-	if loadCmd != nil {
-		t.Error("shift+t should not load a trash that does not exist")
+
+	if m.rawPath(m.activePane) != before {
+		t.Errorf("active pane moved to %q; the trash should be an overlay", m.rawPath(m.activePane))
 	}
-	if got := m.rawPath(m.activePane); got != before {
-		t.Errorf("pane moved to %q without a trash to show", got)
+	if len(m.trashEntries) != 1 {
+		t.Fatalf("trash entries = %d, want 1", len(m.trashEntries))
 	}
 	view := plainView.ReplaceAllString(m.View().Content, "")
-	if !strings.Contains(view, "no trash yet") {
-		t.Errorf("the bottom bar should say there is no trash, got:\n%s", view)
+	for _, want := range []string{"alpha.txt", origin, "2026-01-02"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("the overlay should show %q, got:\n%s", want, view)
+		}
+	}
+}
+
+// An orphan payload has no origin record; the overlay shows "origin unknown"
+// and refuses to restore it with a plain message.
+func TestTrashOverlayListsOrphanAndRefusesRestore(t *testing.T) {
+	m, _ := trashModel(t)
+	seedTrashOrphan(t, "lost.txt")
+	m = openTrashOverlay(t, m)
+
+	if view := plainView.ReplaceAllString(m.View().Content, ""); !strings.Contains(view, "origin unknown") {
+		t.Errorf("the orphan should say origin unknown, got:\n%s", view)
+	}
+
+	updated, cmd := m.Update(key('r'))
+	m = updated.(Model)
+	if cmd != nil {
+		t.Error("restoring an orphan must not dispatch a restore command")
+	}
+	if m.opErr == nil || !strings.Contains(m.opErr.Error(), "origin unknown") {
+		t.Errorf("opErr = %v, want an origin-unknown refusal", m.opErr)
+	}
+	if view := plainView.ReplaceAllString(m.View().Content, ""); !strings.Contains(view, "cannot restore lost.txt") {
+		t.Errorf("the refusal should be on screen, got:\n%s", view)
+	}
+}
+
+// Restoring the selected entry puts it back at its recorded origin, records
+// the result line, reloads the panes, and refreshes the list.
+func TestTrashOverlayRestorePutsFileBackAndRefreshes(t *testing.T) {
+	m, dir := trashModel(t)
+	origin := filepath.Join(dir, "alpha.txt")
+	trashOne(t, dir, "alpha.txt")
+	if _, err := os.Stat(origin); !os.IsNotExist(err) {
+		t.Fatalf("setup: %s still at origin", origin)
+	}
+	m = openTrashOverlay(t, m)
+	if len(m.trashEntries) != 1 {
+		t.Fatalf("setup: trash entries = %d, want 1", len(m.trashEntries))
+	}
+
+	updated, cmd := m.Update(key('r'))
+	m = updated.(Model)
+	if cmd == nil {
+		t.Fatal("r should restore the selected entry in a command")
+	}
+	msg := cmd()
+	if _, ok := msg.(trashRestoreMsg); !ok {
+		t.Fatalf("r dispatched %T, want trashRestoreMsg", msg)
+	}
+	updated, next := m.Update(msg)
+	m = updated.(Model)
+	if want := "restored alpha.txt to " + origin; m.opResult != want {
+		t.Errorf("opResult = %q, want %q", m.opResult, want)
+	}
+	if _, err := os.Stat(origin); err != nil {
+		t.Errorf("the restored file is not back at its origin: %v", err)
+	}
+	m = applyTrashCommands(t, m, next)
+	if len(m.trashEntries) != 0 {
+		t.Errorf("trash entries = %d after restoring the only entry, want 0", len(m.trashEntries))
+	}
+	view := plainView.ReplaceAllString(m.View().Content, "")
+	if !strings.Contains(view, "trash is empty") {
+		t.Errorf("the overlay should show the refreshed empty list, got:\n%s", view)
+	}
+	if !strings.Contains(view, "alpha.txt") {
+		t.Errorf("the restored file should reappear in its origin pane, got:\n%s", view)
+	}
+}
+
+// Emptying from the overlay is two steps: the first Shift+E only arms the
+// question, Enter cancels it safely, and only a second Shift+E empties the
+// trash without quitting the session.
+func TestTrashOverlayEmptyIsTwoStepsAndDoesNotQuit(t *testing.T) {
+	m, dir := trashModel(t)
+	trashOne(t, dir, "alpha.txt")
+	m = openTrashOverlay(t, m)
+
+	updated, cmd := m.Update(shiftKey('e'))
+	m = updated.(Model)
+	if cmd != nil {
+		t.Fatal("the first shift+e must only open the question, not empty")
+	}
+	if !m.trashConfirmEmpty {
+		t.Fatal("shift+e should arm the empty-trash question")
+	}
+	view := plainView.ReplaceAllString(m.View().Content, "")
+	if !strings.Contains(view, "press shift+e again to empty permanently") {
+		t.Errorf("the question should say how to confirm, got:\n%s", view)
+	}
+
+	// Enter is the safe answer: it cancels and leaves the trash alone.
+	updated, cmd = m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+	m = updated.(Model)
+	if cmd != nil {
+		t.Error("Enter must not dispatch an empty")
+	}
+	if m.trashConfirmEmpty {
+		t.Error("Enter should dismiss the question")
+	}
+	if entries, err := fs.ListTrash(); err != nil || len(entries) != 1 {
+		t.Errorf("Enter touched the trash: entries=%d err=%v", len(entries), err)
+	}
+
+	// Arm again, then confirm.
+	updated, _ = m.Update(shiftKey('e'))
+	m = updated.(Model)
+	updated, cmd = m.Update(shiftKey('e'))
+	m = updated.(Model)
+	if m.trashConfirmEmpty {
+		t.Error("the confirming shift+e should close the question")
+	}
+	if cmd == nil {
+		t.Fatal("the confirming shift+e should dispatch the empty")
+	}
+	msg := cmd()
+	if _, ok := msg.(trashEmptyResultMsg); !ok {
+		t.Fatalf("confirming dispatched %T, want trashEmptyResultMsg", msg)
+	}
+	updated, next := m.Update(msg)
+	m = updated.(Model)
+	if next == nil {
+		t.Fatal("emptying should reload the overlay list")
+	}
+	if _, quit := next().(tea.QuitMsg); quit {
+		t.Fatal("emptying from the overlay must not quit the session")
+	}
+	m = applyTrashCommands(t, m, next)
+	if m.opResult != "trash emptied" {
+		t.Errorf("opResult = %q, want %q", m.opResult, "trash emptied")
+	}
+	if entries, err := fs.ListTrash(); err != nil || len(entries) != 0 {
+		t.Errorf("trash still holds %d entry/entries after confirming (err=%v)", len(entries), err)
+	}
+	view = plainView.ReplaceAllString(m.View().Content, "")
+	if !strings.Contains(view, "trash is empty") {
+		t.Errorf("the overlay should show the emptied list, got:\n%s", view)
+	}
+}
+
+// The overlay's destructive question and its answer stay readable at the
+// minimum terminal size.
+func TestTrashEmptyQuestionFitsMinimumWidth(t *testing.T) {
+	m, dir := trashModel(t)
+	m.width, m.height = ui.MinWidth, ui.MinHeight
+	trashOne(t, dir, "alpha.txt")
+	m = openTrashOverlay(t, m)
+
+	updated, _ := m.Update(shiftKey('e'))
+	m = updated.(Model)
+	view := plainView.ReplaceAllString(m.View().Content, "")
+	for _, want := range []string{"Empty the home trash?", "press shift+e again to empty permanently", "enter/esc: cancel"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("%dx%d: question missing %q, got:\n%s", ui.MinWidth, ui.MinHeight, want, view)
+		}
+	}
+}
+
+// Esc and q close the overlay without touching the pane or the trash.
+func TestTrashOverlayClosesWithEscAndQ(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		msg  tea.KeyMsg
+	}{
+		{"esc", tea.KeyPressMsg(tea.Key{Code: tea.KeyEscape})},
+		{"q", key('q')},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, dir := trashModel(t)
+			trashOne(t, dir, "alpha.txt")
+			m = openTrashOverlay(t, m)
+			before := m.rawPath(m.activePane)
+
+			updated, cmd := m.Update(tc.msg)
+			m = updated.(Model)
+			if cmd != nil {
+				t.Error("closing the overlay should not dispatch anything")
+			}
+			if m.trashActive {
+				t.Error("the overlay should be closed")
+			}
+			if m.rawPath(m.activePane) != before {
+				t.Errorf("closing moved the pane to %q", m.rawPath(m.activePane))
+			}
+			if entries, err := fs.ListTrash(); err != nil || len(entries) != 1 {
+				t.Errorf("closing touched the trash: entries=%d err=%v", len(entries), err)
+			}
+		})
 	}
 }
 

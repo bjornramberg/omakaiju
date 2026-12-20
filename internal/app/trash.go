@@ -1,58 +1,83 @@
 package app
 
 import (
-	"errors"
 	"fmt"
-	"os"
 
 	"github.com/bjornramberg/omakaiju/internal/fs"
 
 	tea "charm.land/bubbletea/v2"
 )
 
-// openTrash navigates the active pane to the home trash so the user can look
-// at what is in it and put entries back by hand.
+// openTrash opens the modal trash overlay and starts reading the home trash.
+// The listing is filesystem work that can stall on a slow mount, so it runs in
+// a command; the overlay shows a loading state until the receipt lands.
 //
-// Only the home trash is reachable: the fs package does not walk the mount
-// table to find per-filesystem trashes, so there is no one directory that
-// could stand in for all of them. A trash that does not exist yet is said
-// plainly rather than presented as a directory that is not there.
+// Only the home trash is listed: the fs package does not walk the mount table
+// to find per-filesystem trashes, so there is no one directory that could
+// stand in for all of them.
 func (m Model) openTrash() (tea.Model, tea.Cmd) {
-	return m, openTrashCmd(m.activePane)
+	m.trashActive = true
+	m.trashEntries = nil
+	m.trashCursor = 0
+	m.trashLoading = true
+	m.trashConfirmEmpty = false
+	m.trashGen++
+	return m, trashListCmd(m.trashGen)
 }
 
-// trashOpenMsg reports the result of checking the home trash before navigating
-// to it. root is set whenever TrashRoot succeeded, including when the trash
-// does not exist yet, so the notice can name the path.
-type trashOpenMsg struct {
-	pane    int
+// trashListMsg reports the home trash listing the overlay shows. gen
+// identifies the listing run so a result that lands after the overlay closed
+// or a newer reload is dropped.
+type trashListMsg struct {
+	gen     int
 	root    string
-	noTrash bool
+	entries []fs.TrashEntry
 	err     error
 }
 
-// openTrashCmd checks the home trash off the event loop: resolving the root and
-// statting it are filesystem work that can stall on a slow mount.
-func openTrashCmd(pane int) tea.Cmd {
-	return safeCmd("trash-open", func() tea.Msg {
+// trashListCmd resolves the home trash root and lists its entries off the
+// event loop. Reading info files and checking payloads are disk work that must
+// not block Update.
+func trashListCmd(gen int) tea.Cmd {
+	return safeCmd("trash-read", func() tea.Msg {
 		root, err := fs.TrashRoot()
 		if err != nil {
-			return trashOpenMsg{pane: pane, err: fmt.Errorf("trash: %w", err)}
+			return trashListMsg{gen: gen, err: fmt.Errorf("trash: %w", err)}
 		}
-		msg := trashOpenMsg{pane: pane, root: root}
-		info, err := os.Stat(root)
-		if errors.Is(err, os.ErrNotExist) {
-			msg.noTrash = true
-			return msg
-		}
+		entries, err := fs.ListTrashAt(root)
 		if err != nil {
-			msg.err = fmt.Errorf("trash %s: %w", root, err)
-			return msg
+			return trashListMsg{gen: gen, root: root, err: fmt.Errorf("trash %s: %w", root, err)}
 		}
-		if !info.IsDir() {
-			msg.err = fmt.Errorf("trash %s is not a directory", root)
-		}
-		return msg
+		return trashListMsg{gen: gen, root: root, entries: entries}
+	})
+}
+
+// trashRestoreMsg reports the outcome of restoring one entry from the trash.
+type trashRestoreMsg struct {
+	name   string
+	target string
+	err    error
+}
+
+// restoreTrashCmd restores a trashed entry to the path its info record names,
+// off the event loop. The returned path is where the payload landed.
+func restoreTrashCmd(entry fs.TrashEntry) tea.Cmd {
+	return safeCmd("trash-restore", func() tea.Msg {
+		target, err := fs.Restore(entry.InfoPath)
+		return trashRestoreMsg{name: entry.Name, target: target, err: err}
+	})
+}
+
+// trashEmptyResultMsg reports the outcome of emptying the home trash from the
+// overlay. Unlike the quit-time receipt it never ends the session.
+type trashEmptyResultMsg struct {
+	err error
+}
+
+// trashEmptyCmd empties the home trash off the event loop for the overlay.
+func trashEmptyCmd() tea.Cmd {
+	return safeCmd("trash-empty-overlay", func() tea.Msg {
+		return trashEmptyResultMsg{err: fs.EmptyTrash()}
 	})
 }
 

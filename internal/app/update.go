@@ -496,16 +496,60 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmd, _ := m.refilterFuzzy()
 		return m, cmd
 
-	case trashOpenMsg:
+	case trashListMsg:
+		if msg.gen != m.trashGen {
+			return m, nil
+		}
+		m.trashLoading = false
+		if msg.root != "" {
+			m.trashRoot = msg.root
+		}
 		if msg.err != nil {
 			m.opErr = msg.err
 			return m, nil
 		}
-		if msg.noTrash {
-			m.opResult = "no trash yet at " + msg.root
-			return m, nil
+		m.trashEntries = msg.entries
+		if m.trashCursor >= len(m.trashEntries) {
+			m.trashCursor = len(m.trashEntries) - 1
 		}
-		return m, m.beginLoad(msg.pane, msg.root)
+		if m.trashCursor < 0 {
+			m.trashCursor = 0
+		}
+		return m, nil
+
+	case trashRestoreMsg:
+		var cmds []tea.Cmd
+		if msg.err != nil {
+			m.opErr = msg.err
+			m.opResult = ""
+		} else {
+			m.opErr = nil
+			m.opResult = fmt.Sprintf("restored %s to %s", msg.name, msg.target)
+			cmds = append(cmds, m.reloadPanesCmd())
+		}
+		if m.trashActive {
+			m.trashGen++
+			m.trashLoading = true
+			m.trashConfirmEmpty = false
+			cmds = append(cmds, trashListCmd(m.trashGen))
+		}
+		return m, tea.Batch(cmds...)
+
+	case trashEmptyResultMsg:
+		if msg.err != nil {
+			m.opErr = fmt.Errorf("empty trash: %w", msg.err)
+			m.opResult = ""
+		} else {
+			m.opErr = nil
+			m.opResult = "trash emptied"
+		}
+		if m.trashActive {
+			m.trashGen++
+			m.trashLoading = true
+			m.trashConfirmEmpty = false
+			return m, trashListCmd(m.trashGen)
+		}
+		return m, nil
 
 	case trashCountMsg:
 		m.quitPending = false

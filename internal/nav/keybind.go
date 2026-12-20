@@ -34,6 +34,11 @@ const (
 	ActionHome
 	ActionEnd
 	ActionHomeDir
+	ActionMarkAll
+	ActionInvertMarks
+	ActionClearMarks
+	ActionExtendMarkUp
+	ActionExtendMarkDown
 )
 
 // Section groups actions for the key-list overlay.
@@ -84,6 +89,11 @@ var Keybinds = []Keybind{
 	{"shift+v", ActionPaste, "paste into this pane", SectionFileOps},
 	{"shift+d", ActionDelete, "delete", SectionFileOps},
 	{"shift+m", ActionMark, "mark / unmark", SectionFileOps},
+	{"ctrl+a", ActionMarkAll, "mark all visible entries", SectionFileOps},
+	{"alt+i", ActionInvertMarks, "invert marks on visible entries", SectionFileOps},
+	{"alt+c", ActionClearMarks, "clear marks on visible entries", SectionFileOps},
+	{"shift+up", ActionExtendMarkUp, "extend marks up (marks each row entered; moving back does not unmark)", SectionFileOps},
+	{"shift+down", ActionExtendMarkDown, "extend marks down (marks each row entered; moving back does not unmark)", SectionFileOps},
 	{"shift+a", ActionAdd, "add file", SectionFileOps},
 	{"shift+n", ActionAddDir, "add directory", SectionFileOps},
 	{"shift+r", ActionRename, "rename", SectionFileOps},

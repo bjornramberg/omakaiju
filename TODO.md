@@ -128,24 +128,22 @@ security findings are #101–#111, extraction is #95.
 
 Ordered by how much they cost the user, with the rough size of each.
 (Extraction and the remaining archive formats are tracked in #79;
-page/home/end navigation and mouse support are done.)
+page/home/end navigation, mouse support, trash restore (home trash),
+marked-set copy and bulk mark actions are done. Emptying per-filesystem
+trashes still needs mount-table discovery in fs.)
 
-* **Restore from the trash, and a trash that shows where things came from**
   (small — the functions are written and tested; the interface does not call
   them, and the trash view only knows the home trash).
-* **Bulk copy honours the marked set** (small to medium). Bulk delete does
   (#42); yank still takes only the cursor entry, so marking fifty files and
   pasting copies one.
 * **Open a file in an editor or a pager** (medium). On a machine with no
   desktop handler there is currently no way to read or edit a file.
-* **Select all, select a range, invert, clear the marks** (small).
 * **Directory history: back and forward** (medium).
 * **The fuzzy finder should find directories** (small; the walk skips them
   deliberately today).
 * **Sorting by date and by kind** (small to medium; name and size exist).
 * **A preview that scrolls** (small to medium).
   clipboard (small).
-* **Emptying every filesystem's trash from the interface** (small once the
   trash view works; the home trash has a quit-time prompt today).
 * **Bookmarks and places** (small).
 * **A properties overlay** — owner, group, inode, link target (small to

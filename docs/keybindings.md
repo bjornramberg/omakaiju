@@ -24,17 +24,22 @@ by design; see the Debug pane section in [Architecture](architecture.md).
 |-----|--------|
 | `Space` + `a`–`z` | Jump to first file starting with letter (sorting-aware) |
 
-### File Operations (Shift + key)
+### File Operations
 | Key | Action |
 |-----|--------|
-| `Shift+C` | Copy (yank) entry under cursor |
+| `Shift+C` | Copy (yank) entry under cursor, or all marked entries |
 | `Shift+V` | Paste into this pane (y-staged copy, or move marked entries there). A taken destination name asks: overwrite, skip, or keep both |
 | `Shift+D` | Delete prompt: `t`rash (also `y`), `p`ermanently delete (a second `y` confirms), `n`/`Esc`/`Enter` cancel |
 | `Shift+M` | Mark / unmark entry (repeat to select several for bulk move) |
+| `ctrl+a` | Mark all visible entries |
+| `alt+i` | Invert marks on visible entries |
+| `alt+c` | Clear marks on visible entries |
+| `Shift+Up` | Extend marks up (marks each row entered; moving back does not unmark) |
+| `Shift+Down` | Extend marks down (marks each row entered; moving back does not unmark) |
 | `Shift+A` | Add file |
 | `Shift+N` | Add directory |
 | `Shift+R` | Rename entry under cursor |
-| `Shift+T` | Open the trash in the active pane |
+| `Shift+T` | Open the trash overlay (restore or empty from it) |
 
 ### Pane / View (Shift + key)
 | Key | Action |
@@ -57,10 +62,14 @@ by design; see the Debug pane section in [Architecture](architecture.md).
 The shifted key is the whole binding: `Shift+G` opens the goto prompt and the
 unshifted `g` does nothing. In the file view only `q`, `Esc`, `Tab`, `Enter`,
 the arrows, `pgup`/`pgdown`/`home`/`end` and `Space` work without a modifier — every other binding needs the
-shift. The overlays have their own keys: typing searches in both, and the
+modifier the table lists (`Shift`, `Ctrl`, or `Alt`). The overlays have their own keys: typing searches in both, and the
 arrows walk both lists. In the fuzzy finder `Ctrl+J`/`Ctrl+K` also move (a
 terminal may send `Ctrl+J` as a newline), and `Enter` jumps to the result and
-leaves the cursor on it.
+leaves the cursor on it. The trash overlay (`Shift+T`) lists the home trash:
+arrows (and `pgup`/`pgdown`/`home`/`end`) move, `r` restores the selected
+entry, `Shift+E` twice empties the trash (the first press arms the question,
+`Enter`/`Esc` cancels), and `Esc`/`q` closes it. Restoring an entry with no
+origin record is refused.
 
 Long copies show a progress bar; `Esc` cancels and removes only the partial
 file. A move that has to cross a filesystem — onto a share, say — is a copy
