@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/bjornramberg/omakaiju/internal/ui"
+
 	tea "charm.land/bubbletea/v2"
 )
 
@@ -289,12 +291,25 @@ func resultErrors(msg tea.Msg) []error {
 }
 
 // crashError is the one-line summary shown in the bottom bar.
+//
+// The crash text is untrusted: a panic value can carry a path or a byte
+// sequence the terminal would act on, so it is sanitised before it is shown.
 func crashError(r crashReport, count int) error {
-	msg := fmt.Sprintf("internal error in %s: %v", r.Where, r.Err)
+	msg := fmt.Sprintf("internal error in %s: %s", ui.SanitizeName(r.Where), ui.SanitizeName(fmt.Sprint(r.Err)))
 	if count > 1 {
 		msg += fmt.Sprintf(" (%d crashes this session)", count)
 	}
 	return errors.New(msg)
+}
+
+// sanitizeCrashStack removes terminal control sequences from a stack trace
+// while keeping its line breaks and tabs, so the trace stays readable.
+func sanitizeCrashStack(stack string) string {
+	if stack == "" {
+		return ""
+	}
+	lines := strings.Split(stack, "\n")
+	return strings.Join(ui.SanitizeContentLines(lines), "\n")
 }
 
 // crashView is the fallback frame drawn when the normal render path panics.
@@ -313,17 +328,20 @@ func (m Model) crashView(r crashReport) (v tea.View) {
 	return tea.NewView(m.crashViewText(r))
 }
 
-// crashViewText is the body of the fallback frame.
+// crashViewText is the body of the fallback frame. It is deliberately
+// unstyled: the fallback has to stay readable and safe even when the normal
+// render path has failed, so it emits no escape sequences of its own beyond
+// the sanitised crash text.
 func (m Model) crashViewText(r crashReport) string {
 	var b strings.Builder
 	b.WriteString("\n")
-	b.WriteString(m.theme.PathText().Render("omakaiju hit an internal error and recovered"))
+	b.WriteString("omakaiju hit an internal error and recovered")
 	b.WriteString("\n\n")
 	b.WriteString("Your files were not touched. Press q to quit.\n\n")
-	b.WriteString(m.theme.ErrorText().Render("crash: " + r.Where + ": " + fmt.Sprint(r.Err)))
+	b.WriteString("crash: " + ui.SanitizeName(r.Where) + ": " + ui.SanitizeName(fmt.Sprint(r.Err)))
 	b.WriteString("\n")
 	if n := m.crash.count(); n > 1 {
-		b.WriteString(m.theme.StatusText().Render(fmt.Sprintf("%d crashes so far this session", n)))
+		b.WriteString(fmt.Sprintf("%d crashes so far this session", n))
 		b.WriteString("\n")
 	}
 	return b.String()
@@ -348,9 +366,9 @@ func (m Model) CrashReports() []CrashReport {
 	out := make([]CrashReport, 0, len(history))
 	for _, r := range history {
 		out = append(out, CrashReport{
-			Where: r.Where,
-			Err:   fmt.Sprint(r.Err),
-			Stack: string(r.Stack),
+			Where: ui.SanitizeName(r.Where),
+			Err:   ui.SanitizeName(fmt.Sprint(r.Err)),
+			Stack: sanitizeCrashStack(string(r.Stack)),
 			When:  r.When,
 		})
 	}
@@ -371,9 +389,9 @@ func FormatCrashReports(reports []CrashReport) string {
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf("omakaiju recovered from %d internal error(s):\n", len(reports)))
 	for i, r := range reports {
-		fmt.Fprintf(&b, "\n%d) %s: %s\n", i+1, r.Where, r.Err)
+		fmt.Fprintf(&b, "\n%d) %s: %s\n", i+1, ui.SanitizeName(r.Where), ui.SanitizeName(r.Err))
 		if r.Stack != "" {
-			b.WriteString(r.Stack)
+			b.WriteString(sanitizeCrashStack(r.Stack))
 			b.WriteString("\n")
 		}
 	}

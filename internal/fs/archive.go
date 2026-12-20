@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -152,12 +151,11 @@ func isASCIILetter(b byte) bool {
 
 // Truncated reports whether listing stopped early at an entry or byte cap.
 func ListArchive(path string) (entries []ArchiveEntry, truncated bool, err error) {
-	// A FIFO or a device cannot be listed as an archive: opening one can
-	// block or never end. The check happens before the format is dispatched
-	// so no reader below is handed a path it cannot stream.
-	if err := requireRegularFile(path, "archive"); err != nil {
-		return nil, false, err
-	}
+	// Every path below opens with O_NONBLOCK and confirms the opened
+	// descriptor is a regular file (see openRegularNonBlocking). A FIFO or a
+	// device cannot be listed as an archive: opening one can block or never
+	// end, and the post-open check refuses it even when it was swapped in
+	// after any earlier stat.
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".zip":
 		entries, truncated, err = listZip(path)
@@ -165,8 +163,12 @@ func ListArchive(path string) (entries []ArchiveEntry, truncated bool, err error
 		entries, truncated, err = listTar(path, nil)
 	case ".gz", ".tgz":
 		// A bare .gz is usually a single compressed file, not a tar.
-		if isGzippedTar(path) {
-			f, openErr := os.Open(path)
+		gzTar, probeErr := isGzippedTar(path)
+		if probeErr != nil {
+			return nil, false, probeErr
+		}
+		if gzTar {
+			f, openErr := openRegularNonBlocking(path, "archive")
 			if openErr != nil {
 				return nil, false, openErr
 			}
@@ -195,11 +197,22 @@ func ListArchive(path string) (entries []ArchiveEntry, truncated bool, err error
 }
 
 func listZip(path string) ([]ArchiveEntry, bool, error) {
-	r, err := zip.OpenReader(path)
+	// zip.OpenReader opens by path and would block on a FIFO; opening through
+	// the non-blocking helper and using zip.NewReader keeps the same check as
+	// the other archive readers.
+	f, err := openRegularNonBlocking(path, "archive")
 	if err != nil {
 		return nil, false, err
 	}
-	defer r.Close()
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, false, err
+	}
+	r, err := zip.NewReader(f, info.Size())
+	if err != nil {
+		return nil, false, err
+	}
 
 	files := r.File
 	truncated := len(files) > maxArchiveScan
@@ -237,19 +250,22 @@ func (b *decodeBudget) Read(p []byte) (int, error) {
 func (b *decodeBudget) exhausted() bool { return b.remaining <= 0 }
 
 func listTar(path string, r io.Reader) ([]ArchiveEntry, bool, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, false, err
-	}
-	defer f.Close()
-
-	src := io.Reader(f)
+	var src io.Reader
 	var budget *decodeBudget
 	if r != nil {
 		// Streamed (compressed) tars get a byte budget. A plain tar is read
 		// straight from the file, which tar can seek over, so it needs none.
+		// The compressed reader was opened (and checked) by the caller; the
+		// path is not opened a second time here.
 		budget = &decodeBudget{r: r, remaining: maxArchiveDecompress}
 		src = budget
+	} else {
+		f, err := openRegularNonBlocking(path, "archive")
+		if err != nil {
+			return nil, false, err
+		}
+		defer f.Close()
+		src = io.Reader(f)
 	}
 
 	tr := tar.NewReader(src)
@@ -294,23 +310,27 @@ func listTar(path string, r io.Reader) ([]ArchiveEntry, bool, error) {
 	return entries, false, nil
 }
 
-// isGzippedTar reports whether the gzip stream contains a tar header.
-func isGzippedTar(path string) bool {
-	f, err := os.Open(path)
+// isGzippedTar reports whether the gzip stream contains a tar header. An
+// error means the path could not be opened as a regular file at all; a
+// readable stream that is not gzip or has no tar header is (false, nil).
+func isGzippedTar(path string) (bool, error) {
+	// Non-blocking open with the post-open regular check, like the listing
+	// readers: a FIFO swapped in here must not hang the probe.
+	f, err := openRegularNonBlocking(path, "archive")
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer f.Close()
 
 	gz, err := gzip.NewReader(f)
 	if err != nil {
-		return false
+		return false, nil
 	}
 	defer gz.Close()
 
 	magic := make([]byte, 262)
 	n, _ := io.ReadFull(gz, magic)
-	return n >= 262 && string(magic[257:262]) == "ustar"
+	return n >= 262 && string(magic[257:262]) == "ustar", nil
 }
 
 // FormatSize renders a byte count in compact human units: whole numbers,

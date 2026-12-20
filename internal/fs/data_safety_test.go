@@ -488,14 +488,20 @@ func TestMoverDoesNotCountUnremovedSourceAsMoved(t *testing.T) {
 }
 
 // A FIFO has no end and its open waits for a writer that may never come. Every
-// reader in the package has to refuse one by name before opening it, so the
-// preview worker cannot hang forever.
+// reader in the package opens with O_NONBLOCK and checks the opened file, so
+// it refuses a FIFO promptly instead of letting the preview worker hang
+// forever.
 func TestReadersRefuseFIFO(t *testing.T) {
 	dir := t.TempDir()
 	textFIFO := filepath.Join(dir, "text.txt")
-	archiveFIFO := filepath.Join(dir, "blob.zip")
+	archiveFIFOs := []string{
+		filepath.Join(dir, "blob.zip"),
+		filepath.Join(dir, "blob.tar"),
+		filepath.Join(dir, "blob.tgz"),
+	}
 	unknownFIFO := filepath.Join(dir, "unknown")
-	for _, path := range []string{textFIFO, archiveFIFO, unknownFIFO} {
+	dirFIFO := filepath.Join(dir, "listing")
+	for _, path := range append([]string{textFIFO, unknownFIFO, dirFIFO}, archiveFIFOs...) {
 		if err := syscall.Mkfifo(path, 0o600); err != nil {
 			t.Skipf("mkfifo unsupported: %v", err)
 		}
@@ -511,10 +517,14 @@ func TestReadersRefuseFIFO(t *testing.T) {
 				t.Errorf("%s accepted a FIFO", what)
 			}
 		case <-time.After(5 * time.Second):
-			t.Fatalf("%s blocked on a FIFO; it must refuse it before opening", what)
+			t.Fatalf("%s blocked on a FIFO; it must refuse it instead of blocking", what)
 		}
 	}
 
+	mustReturn(t, "ReadDirCapped", func() error {
+		_, _, err := ReadDirCapped(dirFIFO)
+		return err
+	})
 	mustReturn(t, "ReadFileHead", func() error {
 		_, err := ReadFileHead(textFIFO, 10)
 		return err
@@ -523,10 +533,12 @@ func TestReadersRefuseFIFO(t *testing.T) {
 		_, err := CountLines(textFIFO)
 		return err
 	})
-	mustReturn(t, "ListArchive", func() error {
-		_, _, err := ListArchive(archiveFIFO)
-		return err
-	})
+	for _, archiveFIFO := range archiveFIFOs {
+		mustReturn(t, "ListArchive("+filepath.Base(archiveFIFO)+")", func() error {
+			_, _, err := ListArchive(archiveFIFO)
+			return err
+		})
+	}
 
 	// DetectFileType must not open an unknown extension to sniff it.
 	sniffed := make(chan FileType, 1)

@@ -37,6 +37,53 @@ func TestRestoreTerminalResetsTheTerminal(t *testing.T) {
 	}
 }
 
+// A non-terminal descriptor has no termios settings to capture: saving it
+// fails cleanly rather than storing garbage for restoreTerminal to write back.
+func TestSaveTerminalStateRejectsANonTerminal(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "not-a-terminal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	terminalMu.Lock()
+	prevTerm, prevFile := savedTermios, savedTerminal
+	savedTermios, savedTerminal = nil, nil
+	terminalMu.Unlock()
+	t.Cleanup(func() {
+		terminalMu.Lock()
+		savedTermios, savedTerminal = prevTerm, prevFile
+		terminalMu.Unlock()
+	})
+
+	if saveTerminalState(f) {
+		t.Fatal("saveTerminalState accepted a regular file as a terminal")
+	}
+	terminalMu.Lock()
+	defer terminalMu.Unlock()
+	if savedTermios != nil || savedTerminal != nil {
+		t.Fatal("a failed capture stored terminal state")
+	}
+}
+
+// A piped run never captures a terminal, so restoring must be a harmless
+// no-op for the termios state. The escape reset itself is covered by
+// TestRestoreTerminalResetsTheTerminal through restoreTerminalTo.
+func TestRestoreTermiosWithoutCaptureIsANoOp(t *testing.T) {
+	terminalMu.Lock()
+	prevTerm, prevFile := savedTermios, savedTerminal
+	savedTermios, savedTerminal = nil, nil
+	terminalMu.Unlock()
+	t.Cleanup(func() {
+		terminalMu.Lock()
+		savedTermios, savedTerminal = prevTerm, prevFile
+		terminalMu.Unlock()
+	})
+
+	restoreTermios()
+	restoreTermios()
+}
+
 // The version flag is how a bug report says which release it is about, so
 // the real binary is run: the argument parsing, the output and the exit
 // code all have to be right, not just the function behind them.

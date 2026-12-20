@@ -56,18 +56,18 @@ security findings are #101–#111, extraction is #95.
 
 ### In the app
 
-* **Readers can still block on a FIFO (#101).** Copy, theme and trash now open with
+* **Readers can still block on a FIFO.** Copy, theme and trash now open with
   `O_NONBLOCK` and check the opened file; the listing, preview and archive
   readers still stat a path and then open it, so a swap in between blocks
   forever. Reuse the copy path's pattern there.
-* **A crash report is printed unsanitised (#102)**, so a panic whose message
+* **A crash report is printed unsanitised**, so a panic whose message
   contains a filename can put escape sequences into the terminal.
-* **The terminal restore is escape-only (#103).** It does not put the terminal back
+* **The terminal restore is escape-only.** It does not put the terminal back
   from raw mode, and it is written to stderr — so a redirected stderr leaves
   the terminal in raw mode with the alternate screen up.
   `report.pdf` can appear as `report.txt`. The format characters
   (U+202A–2069 and friends) are not neutralised by the sanitiser yet.
-* **A file whose name is 246 to 255 bytes cannot be trashed (#104)**: the name of
+* **A file whose name is 246 to 255 bytes cannot be trashed**: the name of
   its record file is longer than the filesystem allows.
 * **There is no limit on the number of files a copy will queue (#105)**, and one
   unreadable source aborts the whole batch rather than that one entry.
@@ -179,10 +179,11 @@ page/home/end navigation and mouse support are done.)
    of #54). Remaining in this batch: nothing.
 2. **Installer and release (#49, #54).** Done in batch-5 (installer) and
    batch-4 (CI pins). GoReleaser is pinned by SHA-256 rather than removed.
-3. **App robustness.** FIFO-safe readers, sanitised crash reports, real
-   terminal restore, long-name trashing, copy queue cap with per-entry
-   failures, then the async work (cancellable preview/fuzzy, no blocking
-   calls on the event loop, no per-frame listing copy, crash sweep).
+3. **App robustness.** FIFO-safe readers, sanitised crash reports
+  , real terminal restore and long-name trashing done
+   in batch-6. Remaining: copy queue cap with per-entry failures (#105),
+   the move source check (#110), crash sweep (#109), then the async work
+   (#106, #107, #108).
 4. **Interface honesty.** `Shift+E` acknowledgement, persistent errors,
    operations held or redirected while a listing is in flight, paste naming
    its source.

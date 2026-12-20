@@ -6,14 +6,18 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/bjornramberg/omakaiju/internal/app"
 	"github.com/bjornramberg/omakaiju/internal/config"
+	"github.com/bjornramberg/omakaiju/internal/ui"
 	"github.com/bjornramberg/omakaiju/internal/version"
 
 	tea "charm.land/bubbletea/v2"
+	"golang.org/x/sys/unix"
 )
 
 func main() {
@@ -29,7 +33,9 @@ func main() {
 	defer func() {
 		if r := recover(); r != nil {
 			restoreTerminal()
-			fmt.Fprintf(os.Stderr, "omakaiju: internal error: %v\n\n%s\n", r, debug.Stack())
+			panicText := ui.SanitizeName(fmt.Sprint(r))
+			stack := strings.Join(ui.SanitizeContentLines(strings.Split(string(debug.Stack()), "\n")), "\n")
+			fmt.Fprintf(os.Stderr, "omakaiju: internal error: %s\n\n%s\n", panicText, stack)
 			os.Exit(1)
 		}
 	}()
@@ -68,6 +74,10 @@ func main() {
 	m := app.NewModel(cfg, app.WithStartup(tracker))
 	p := tea.NewProgram(m, tea.WithOutput(tracker))
 
+	// Capture the terminal settings before Bubble Tea enters raw mode, so
+	// every path out can put the original line discipline back.
+	captureTerminal()
+
 	// SIGHUP is what a terminal sends when the window closes. Bubble Tea
 	// handles SIGINT and SIGTERM but not SIGHUP, so without this the shell
 	// would be left without its line discipline.
@@ -104,14 +114,83 @@ func main() {
 	}
 }
 
-// restoreTerminal puts the terminal back into a usable state: cursor
-// visible, alt screen left, attributes reset.
+// terminalMu guards the terminal state captured before Bubble Tea takes over.
+// restoreTerminal runs from the main path, the SIGHUP goroutine and the panic
+// defer, so the saved state is read under the same lock that sets it.
+var (
+	terminalMu    sync.Mutex
+	savedTermios  *unix.Termios
+	savedTerminal *os.File
+)
+
+// captureTerminal saves the terminal settings before Bubble Tea puts the
+// terminal into raw mode, trying the descriptors it uses: stdin, then stdout,
+// then /dev/tty. A run whose streams are piped has no terminal to save and
+// leaves the state unset.
+func captureTerminal() bool {
+	if saveTerminalState(os.Stdin) {
+		return true
+	}
+	if saveTerminalState(os.Stdout) {
+		return true
+	}
+	tty, err := os.OpenFile("/dev/tty", os.O_RDWR|syscall.O_NOCTTY, 0)
+	if err != nil {
+		return false
+	}
+	if !saveTerminalState(tty) {
+		tty.Close()
+		return false
+	}
+	return true
+}
+
+// saveTerminalState reads f's termios settings and remembers them for
+// restoreTerminal. A descriptor that is not a terminal is left alone and
+// reports false.
+func saveTerminalState(f *os.File) bool {
+	if f == nil {
+		return false
+	}
+	term, err := unix.IoctlGetTermios(int(f.Fd()), unix.TCGETS)
+	if err != nil {
+		return false
+	}
+	terminalMu.Lock()
+	savedTermios = term
+	savedTerminal = f
+	terminalMu.Unlock()
+	return true
+}
+
+// restoreTermios puts the captured terminal settings back, if a terminal was
+// captured. It is safe to call repeatedly and does nothing for a piped run.
+func restoreTermios() {
+	terminalMu.Lock()
+	term, f := savedTermios, savedTerminal
+	terminalMu.Unlock()
+	if term == nil || f == nil {
+		return
+	}
+	_ = unix.IoctlSetTermios(int(f.Fd()), unix.TCSETS, term)
+}
+
+// restoreTerminal puts the terminal back into a usable state: the captured
+// termios settings are restored, then the cursor is shown, the alt screen is
+// left and attributes are reset.
 //
-// It is written to stderr rather than stdout because stdout may have been
-// redirected, and the reset has to reach the terminal itself. It is safe to
-// call more than once and safe to call when the terminal was never put into
-// raw mode.
+// The reset escapes are written to /dev/tty when it opens, and to stderr
+// otherwise, because stdout may have been redirected and the reset has to
+// reach the terminal itself. It is safe to call more than once and safe to
+// call when the terminal was never put into raw mode; a piped run has no
+// saved termios and only writes the reset.
 func restoreTerminal() {
+	restoreTermios()
+	if tty, err := os.OpenFile("/dev/tty", os.O_WRONLY|syscall.O_NOCTTY, 0); err == nil {
+		restoreTerminalTo(tty)
+		tty.Close()
+		return
+	}
 	restoreTerminalTo(os.Stderr)
 }
 
