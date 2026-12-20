@@ -666,6 +666,12 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case pasteConflictsMsg:
 		return m.applyPasteConflicts(msg)
 
+	case extractConflictsMsg:
+		return m.applyExtractConflicts(msg)
+
+	case extractResultMsg:
+		return m.applyExtractResult(msg)
+
 	case keepBothReadyMsg:
 		return m.startKeepBothCopy(msg)
 

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"github.com/bjornramberg/omakaiju/internal/fs"
 	"github.com/bjornramberg/omakaiju/internal/ui"
 
 	tea "charm.land/bubbletea/v2"
@@ -35,6 +36,7 @@ const (
 	actionChangePermissions
 	actionCreateSymlink
 	actionProperties
+	actionExtract
 )
 
 // menuItem is one row of a context menu: what it says and what it does.
@@ -208,9 +210,18 @@ func (m Model) menuItems(c *contextMenu) []menuItem {
 			}
 			items := []menuItem{
 				{label: "Open", action: actionOpen},
-				{label: "Rename", action: actionRename},
-				{separator: true},
 			}
+			// Extract only appears for an entry the file-type detector calls
+			// an archive, so a plain file's menu keeps the actions that can
+			// succeed. A .7z still gets the item and fails with the plain
+			// unsupported error when no reader exists.
+			if !entry.IsDir && fs.DetectFileType(entry.Path) == fs.FileTypeArchive {
+				items = append(items, menuItem{label: "Extract…", action: actionExtract})
+			}
+			items = append(items,
+				menuItem{label: "Rename", action: actionRename},
+				menuItem{separator: true},
+			)
 			// Editor and pager act on file contents, so a directory's menu
 			// leaves them out instead of opening a prompt that can only fail.
 			if canOpenWith(entry) {
@@ -427,6 +438,8 @@ func (m Model) runMenuAction(action menuAction) (tea.Model, tea.Cmd) {
 		return m.startCreateSymlink()
 	case actionProperties:
 		return m.startProperties()
+	case actionExtract:
+		return m.startExtract()
 	case actionRename:
 		return m.startRename()
 	case actionCopy:

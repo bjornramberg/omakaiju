@@ -47,6 +47,7 @@ by design; see the Debug pane section in [Architecture](architecture.md).
 | `alt+e` | Open in editor (`$VISUAL`, then `$EDITOR`, then `vi`, then `nano`) |
 | `alt+m` | Change permissions on the entry under the cursor, or on the marked entries (prompt takes 3 or 4 octal digits) |
 | `alt+enter` | Show properties overlay for the entry under the cursor (`Esc`/`Enter`/`q` closes) |
+| `alt+x` | Extract archive under the cursor (`zip`, `tar`, `tar.gz`/`tgz`, `tar.bz2`/`tbz2`, `tar.xz`/`txz`, `rar`) to a chosen directory |
 
 ### Pane / View (Shift + key)
 | Key | Action |

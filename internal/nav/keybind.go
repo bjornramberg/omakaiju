@@ -50,6 +50,7 @@ const (
 	ActionHistoryBack
 	ActionHistoryForward
 	ActionMounts
+	ActionExtract
 )
 
 // Section groups actions for the key-list overlay.
@@ -109,6 +110,7 @@ var Keybinds = []Keybind{
 	{"shift+n", ActionAddDir, "add directory", SectionFileOps},
 	{"shift+r", ActionRename, "rename", SectionFileOps},
 	{"shift+t", ActionOpenTrash, "open the trash", SectionFileOps},
+	{"alt+x", ActionExtract, "extract archive", SectionFileOps},
 
 	// Pane / View (Shift + key)
 	{"shift+s", ActionStack, "stack / unstack panes", SectionPaneView},

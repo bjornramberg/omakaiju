@@ -262,6 +262,9 @@ func (m Model) view() tea.View {
 	case inputSymlink:
 		bottomBar.Prompt = symlinkPromptLabel(m.width, m.symlinkTarget)
 		bottomBar.PromptInput = m.inputBuf
+	case inputExtract:
+		bottomBar.Prompt = "extract to"
+		bottomBar.PromptInput = m.inputBuf
 	default:
 		if m.copier != nil {
 			progress := ui.NewProgress(m.copier, m.theme)
@@ -297,6 +300,9 @@ func (m Model) view() tea.View {
 		} else if m.confirmPaste {
 			bottomBar.ConfirmQuestion = pasteConflictQuestion(m.pastePlan)
 			bottomBar.ConfirmOptions = "(o)verwrite / (s)kip / (k)eep both"
+		} else if m.confirmExtract {
+			bottomBar.ConfirmQuestion = extractConflictQuestion(m.extractPlan)
+			bottomBar.ConfirmOptions = "(y)es / (n)o"
 		} else if m.crashErr != nil {
 			// A recovered crash outranks a load error: it is the one thing
 			// the user needs to know about, and it may still be relevant.

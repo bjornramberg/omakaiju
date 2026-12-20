@@ -339,4 +339,5 @@ const (
 	inputGoto
 	inputChmod
 	inputSymlink
+	inputExtract
 )

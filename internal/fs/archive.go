@@ -171,67 +171,19 @@ func ListArchive(path string) (entries []ArchiveEntry, truncated bool, err error
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".zip":
 		entries, truncated, err = listZip(path)
-	case ".tar":
-		entries, truncated, err = listTar(path, nil)
 	case ".rar":
 		entries, truncated, err = listRar(path)
-	case ".gz", ".tgz":
-		// A bare .gz is usually a single compressed file, not a tar.
-		gzTar, probeErr := isGzippedTar(path)
-		if probeErr != nil {
-			return nil, false, probeErr
-		}
-		if gzTar {
-			f, openErr := openRegularNonBlocking(path, "archive")
-			if openErr != nil {
-				return nil, false, openErr
-			}
-			defer f.Close()
-			gz, gzErr := gzip.NewReader(f)
-			if gzErr != nil {
-				return nil, false, gzErr
-			}
-			defer gz.Close()
-			entries, truncated, err = listTar(path, gz)
-		} else {
-			return nil, false, ErrUnsupportedArchive
-		}
-	case ".bz2", ".tbz2":
-		// As with gzip, a bare .bz2 is usually a single compressed file.
-		bz2Tar, probeErr := isBzippedTar(path)
-		if probeErr != nil {
-			return nil, false, probeErr
-		}
-		if !bz2Tar {
-			return nil, false, ErrUnsupportedArchive
-		}
-		f, openErr := openRegularNonBlocking(path, "archive")
-		if openErr != nil {
-			return nil, false, openErr
-		}
-		defer f.Close()
-		entries, truncated, err = listTar(path, bzip2.NewReader(f))
-	case ".xz", ".txz":
-		// As with gzip, a bare .xz is usually a single compressed file.
-		xzTar, probeErr := isXzTar(path)
-		if probeErr != nil {
-			return nil, false, probeErr
-		}
-		if !xzTar {
-			return nil, false, ErrUnsupportedArchive
-		}
-		f, openErr := openRegularNonBlocking(path, "archive")
-		if openErr != nil {
-			return nil, false, openErr
-		}
-		defer f.Close()
-		xzr, xzErr := xz.NewReader(f, archiveDictMax)
-		if xzErr != nil {
-			return nil, false, xzErr
-		}
-		entries, truncated, err = listTar(path, xzr)
 	default:
-		return nil, false, ErrUnsupportedArchive
+		// .tar and the compressed-tar spellings share their format and probe
+		// dispatch with extraction through openTarStream; an unrelated
+		// extension comes back as ErrUnsupportedArchive.
+		var stream *tarStream
+		stream, err = openTarStream(path, strings.ToLower(filepath.Ext(path)))
+		if err != nil {
+			return nil, false, err
+		}
+		defer stream.close()
+		entries, truncated, err = listTarStream(stream)
 	}
 
 	if err != nil {
@@ -343,23 +295,101 @@ func (b *decodeBudget) Read(p []byte) (int, error) {
 
 func (b *decodeBudget) exhausted() bool { return b.remaining <= 0 }
 
-func listTar(path string, r io.Reader) ([]ArchiveEntry, bool, error) {
-	var src io.Reader
-	var budget *decodeBudget
-	if r != nil {
-		// Streamed (compressed) tars get a byte budget. A plain tar is read
-		// straight from the file, which tar can seek over, so it needs none.
-		// The compressed reader was opened (and checked) by the caller; the
-		// path is not opened a second time here.
-		budget = &decodeBudget{r: r, remaining: maxArchiveDecompress}
-		src = budget
-	} else {
+// tarStream is an opened tar source: either the plain file or a decompressed
+// stream over one of the supported compressions. close releases whichever
+// readers were opened to produce r.
+type tarStream struct {
+	r          io.Reader
+	compressed bool
+	close      func() error
+}
+
+// openTarStream opens a .tar file or one of its compressed spellings and
+// probes compressed input so a bare .gz/.bz2/.xz that is not a tar is reported
+// as ErrUnsupportedArchive. Listing and extraction both dispatch through here
+// so the two paths cannot disagree about which formats are recognised.
+func openTarStream(path, ext string) (*tarStream, error) {
+	switch ext {
+	case ".tar":
 		f, err := openRegularNonBlocking(path, "archive")
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
-		defer f.Close()
-		src = io.Reader(f)
+		return &tarStream{r: f, close: f.Close}, nil
+	case ".gz", ".tgz":
+		// A bare .gz is usually a single compressed file, not a tar.
+		gzTar, probeErr := isGzippedTar(path)
+		if probeErr != nil {
+			return nil, probeErr
+		}
+		if !gzTar {
+			return nil, ErrUnsupportedArchive
+		}
+		f, err := openRegularNonBlocking(path, "archive")
+		if err != nil {
+			return nil, err
+		}
+		gz, err := gzip.NewReader(f)
+		if err != nil {
+			f.Close()
+			return nil, err
+		}
+		return &tarStream{
+			r:          gz,
+			compressed: true,
+			close: func() error {
+				gz.Close()
+				return f.Close()
+			},
+		}, nil
+	case ".bz2", ".tbz2":
+		// As with gzip, a bare .bz2 is usually a single compressed file.
+		bz2Tar, probeErr := isBzippedTar(path)
+		if probeErr != nil {
+			return nil, probeErr
+		}
+		if !bz2Tar {
+			return nil, ErrUnsupportedArchive
+		}
+		f, err := openRegularNonBlocking(path, "archive")
+		if err != nil {
+			return nil, err
+		}
+		return &tarStream{r: bzip2.NewReader(f), compressed: true, close: f.Close}, nil
+	case ".xz", ".txz":
+		// As with gzip, a bare .xz is usually a single compressed file.
+		xzTar, probeErr := isXzTar(path)
+		if probeErr != nil {
+			return nil, probeErr
+		}
+		if !xzTar {
+			return nil, ErrUnsupportedArchive
+		}
+		f, err := openRegularNonBlocking(path, "archive")
+		if err != nil {
+			return nil, err
+		}
+		xzr, err := xz.NewReader(f, archiveDictMax)
+		if err != nil {
+			f.Close()
+			return nil, err
+		}
+		return &tarStream{r: xzr, compressed: true, close: f.Close}, nil
+	default:
+		return nil, ErrUnsupportedArchive
+	}
+}
+
+func listTarStream(stream *tarStream) ([]ArchiveEntry, bool, error) {
+	var src io.Reader
+	var budget *decodeBudget
+	if stream.compressed {
+		// Streamed (compressed) tars get a byte budget. A plain tar is read
+		// straight from the file, which tar can seek over, so it needs none.
+		budget = &decodeBudget{r: stream.r, remaining: maxArchiveDecompress}
+		src = budget
+	} else {
+		src = stream.r
 	}
 
 	tr := tar.NewReader(src)
