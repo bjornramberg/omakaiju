@@ -378,3 +378,85 @@ func TestTrashLongNamesCollideWithoutClobbering(t *testing.T) {
 		t.Errorf("second = %q, want second", got)
 	}
 }
+
+// A payload left in files/ with no info record — a crash between the move
+// and the record — must still be visible in the listing, with its origin
+// unknown. It stays in place; listing never tries to restore it.
+func TestListTrashSurfacesOrphanPayloads(t *testing.T) {
+	trash := trashEnv(t)
+	file := filepath.Join(t.TempDir(), "report.pdf")
+	writeFile(t, file, "pdf")
+	if _, err := Trash(file); err != nil {
+		t.Fatal(err)
+	}
+	filesDir := filepath.Join(trash, "files")
+	orphanName := "lost.bin"
+	orphan := filepath.Join(filesDir, orphanName)
+	writeFile(t, orphan, "orphan payload")
+
+	entries, err := ListTrash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("listed %d entries, want the recorded entry and the orphan: %+v", len(entries), entries)
+	}
+	var normal, foundOrphan *TrashEntry
+	for i := range entries {
+		if entries[i].Name == orphanName {
+			foundOrphan = &entries[i]
+		} else {
+			normal = &entries[i]
+		}
+	}
+	if normal == nil || normal.Path != file || normal.DeletedAt.IsZero() {
+		t.Errorf("the recorded entry changed: %+v", normal)
+	}
+	if foundOrphan == nil {
+		t.Fatalf("orphan payload %q not listed: %+v", orphanName, entries)
+	}
+	if foundOrphan.Path != "" {
+		t.Errorf("orphan Path = %q, want empty (origin unknown)", foundOrphan.Path)
+	}
+	if !foundOrphan.DeletedAt.IsZero() {
+		t.Errorf("orphan DeletedAt = %v, want zero", foundOrphan.DeletedAt)
+	}
+	if foundOrphan.InfoPath != "" {
+		t.Errorf("orphan InfoPath = %q, want empty", foundOrphan.InfoPath)
+	}
+	if foundOrphan.PayloadPath != orphan {
+		t.Errorf("orphan PayloadPath = %q, want %q", foundOrphan.PayloadPath, orphan)
+	}
+	if got := readFile(t, orphan); got != "orphan payload" {
+		t.Errorf("listing changed the orphan payload: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(trash, "info", orphanName+trashInfoSuffix)); !os.IsNotExist(err) {
+		t.Errorf("listing created a record for the orphan: %v", err)
+	}
+
+	if err := EmptyTrash(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(orphan); !os.IsNotExist(err) {
+		t.Errorf("EmptyTrash should remove the orphan payload: %v", err)
+	}
+}
+
+// Orphan payloads are surfaced even before any info directory exists.
+func TestListTrashSurfacesOrphansWithoutInfoDir(t *testing.T) {
+	trash := trashEnv(t)
+	filesDir := filepath.Join(trash, "files")
+	if err := os.MkdirAll(filesDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	orphan := filepath.Join(filesDir, "lost.bin")
+	writeFile(t, orphan, "orphan payload")
+
+	entries, err := ListTrash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name != "lost.bin" || entries[0].Path != "" || !entries[0].DeletedAt.IsZero() {
+		t.Fatalf("entries = %+v, want one origin-unknown orphan", entries)
+	}
+}

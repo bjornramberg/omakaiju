@@ -51,6 +51,68 @@ func TestIsScratchName(t *testing.T) {
 	}
 }
 
+// SweepScratch removes the scratch files, temporary directories and symlinks
+// the copy machinery leaves in a directory when a process dies, without
+// following symlinks or touching any name without the scratch prefix. Names
+// in directories it was not given, or inside a normal subdirectory, are not
+// swept.
+func TestSweepScratchRemovesOnlyPrefixedEntries(t *testing.T) {
+	dir := t.TempDir()
+	other := t.TempDir()
+	target := filepath.Join(other, "target.txt")
+	writeFile(t, target, "keep me")
+
+	scratchFile, err := os.CreateTemp(dir, tempPrefix+"*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scratchName := scratchFile.Name()
+	if err := scratchFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+	scratchDir, err := os.MkdirTemp(dir, tempPrefix+"*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(scratchDir, "child"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	scratchLink := filepath.Join(dir, tempPrefix+"link")
+	if err := os.Symlink(target, scratchLink); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	keep := filepath.Join(dir, "keep.txt")
+	writeFile(t, keep, "keep")
+	keepDir := filepath.Join(dir, "keepdir")
+	if err := os.MkdirAll(keepDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	nestedScratch := filepath.Join(keepDir, tempPrefix+"nested")
+	writeFile(t, nestedScratch, "stay")
+	otherScratch := filepath.Join(other, tempPrefix+"elsewhere")
+	writeFile(t, otherScratch, "stay")
+
+	if err := SweepScratch(dir); err != nil {
+		t.Fatalf("SweepScratch: %v", err)
+	}
+	for _, path := range []string{scratchName, scratchDir, scratchLink} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Errorf("scratch entry %s was not removed: %v", path, err)
+		}
+	}
+	if got := readFile(t, target); got != "keep me" {
+		t.Errorf("the symlink target was touched: %q", got)
+	}
+	for _, path := range []string{keep, nestedScratch, otherScratch} {
+		if _, err := os.Lstat(path); err != nil {
+			t.Errorf("non-swept entry %s was removed: %v", path, err)
+		}
+	}
+	if err := SweepScratch(filepath.Join(dir, "missing")); err != nil {
+		t.Errorf("a missing directory should not fail the sweep: %v", err)
+	}
+}
+
 // A filesystem that refuses metadata without refusing the copy — FAT, exFAT,
 // many SMB shares answer chmod and utimes with EPERM — still receives the
 // bytes exactly. The refusals are collected as warnings instead of failing

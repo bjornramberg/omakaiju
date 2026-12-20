@@ -3,6 +3,7 @@ package fs
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -336,6 +337,69 @@ func TestCopierMissingSourceErrors(t *testing.T) {
 	dst := t.TempDir()
 	if _, err := NewCopier([]string{filepath.Join(t.TempDir(), "nope.bin")}, dst); err == nil {
 		t.Error("missing source should fail the scan")
+	}
+}
+
+// The copier queues one job per entry before stepping, so a tree larger than
+// the queue limit must be refused rather than spending the machine's memory.
+func TestCopierRefusesQueueOverLimit(t *testing.T) {
+	oldLimit := copyQueueLimit
+	copyQueueLimit = 3
+	defer func() { copyQueueLimit = oldLimit }()
+
+	src := t.TempDir()
+	dst := t.TempDir()
+	for _, name := range []string{"a.bin", "b.bin", "c.bin", "d.bin"} {
+		writeBytes(t, filepath.Join(src, name), 8)
+	}
+
+	_, err := NewCopier([]string{src}, dst)
+	if err == nil {
+		t.Fatal("a tree exceeding the queue limit should be refused")
+	}
+	if !strings.Contains(err.Error(), "too many entries") {
+		t.Errorf("error = %q, want it to name the queue limit", err)
+	}
+}
+
+// A per-entry failure is recorded and the rest of the batch still finishes:
+// a file that vanishes after planning does not stop its siblings from being
+// copied, and Step reports done with the failure in Failures().
+func TestCopierContinuesAfterPerEntryFailure(t *testing.T) {
+	src := t.TempDir()
+	dst := t.TempDir()
+	a := filepath.Join(src, "a.bin")
+	b := filepath.Join(src, "b.bin")
+	c := filepath.Join(src, "c.bin")
+	writeBytes(t, a, 10)
+	writeBytes(t, b, 20)
+	writeBytes(t, c, 30)
+
+	copier, err := NewCopier([]string{a, b, c}, dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The middle entry leaves between planning and stepping.
+	if err := os.Remove(b); err != nil {
+		t.Fatal(err)
+	}
+
+	drain(t, copier)
+
+	for _, name := range []string{"a.bin", "c.bin"} {
+		if _, err := os.Stat(filepath.Join(dst, name)); err != nil {
+			t.Errorf("%s should have been copied despite the sibling's failure: %v", name, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(dst, "b.bin")); !os.IsNotExist(err) {
+		t.Errorf("the vanished file should not appear at the destination: %v", err)
+	}
+	failures := copier.Failures()
+	if len(failures) != 1 {
+		t.Fatalf("Failures() = %v, want one failure for the vanished file", failures)
+	}
+	if failures[0].Name != "b.bin" {
+		t.Errorf("failure names %q, want b.bin", failures[0].Name)
 	}
 }
 

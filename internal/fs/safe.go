@@ -25,6 +25,60 @@ func IsScratchName(name string) bool {
 	return strings.HasPrefix(filepath.Base(name), tempPrefix)
 }
 
+// SweepScratch removes scratch entries left in dirs by an earlier process
+// that crashed or was killed before its cleanup could run: partial copies
+// (.omakaiju-tmp-* files), temporary directories made with the same prefix,
+// and the hard-link backups a strict replacement creates.
+//
+// Only entries whose base name starts with tempPrefix are touched; every
+// other name in the directory is left alone. Each entry is lstat'ed so a
+// symlink is removed as a link rather than followed, and a directory is only
+// removed with RemoveAll when its own name matched the prefix (it was made
+// with that prefix by the copy machinery).
+//
+// The sweep is best-effort: an unreadable directory or an entry that cannot
+// be removed is skipped and the first error is returned at the end, so one
+// bad entry never stops the rest from being cleaned. A missing directory is
+// not an error.
+func SweepScratch(dirs ...string) error {
+	var firstErr error
+	record := func(err error) {
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	for _, dir := range dirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				record(err)
+			}
+			continue
+		}
+		for _, entry := range entries {
+			if !IsScratchName(entry.Name()) {
+				continue
+			}
+			path := filepath.Join(dir, entry.Name())
+			info, err := os.Lstat(path)
+			if err != nil {
+				if !os.IsNotExist(err) {
+					record(err)
+				}
+				continue
+			}
+			if info.IsDir() {
+				record(os.RemoveAll(path))
+				continue
+			}
+			// A symlink (including one pointing at a directory) is
+			// unlinked as itself; its target is never followed or removed.
+			record(os.Remove(path))
+		}
+	}
+	return firstErr
+}
+
 // SameFile reports whether two paths name the same file on disk.
 //
 // Comparing path strings is not enough. One file can be reached by many
@@ -541,6 +595,12 @@ func renameNoReplaceAt(oldDirfd int, oldPath string, newDirfd int, newPath strin
 		return lerr
 	}
 	if isDirAt(oldDirfd, oldPath) {
+		// Directories cannot be linked, so on a filesystem without rename2
+		// this check-then-rename is the only primitive left. Residual window:
+		// a destination that appears between existsAt and Renameat is
+		// replaced instead of refused. Files never take this path (they use
+		// the atomic link+unlink fallback above), and filesystems with
+		// rename2 use the kernel's RENAME_NOREPLACE.
 		if existsAt(newDirfd, newPath) {
 			return syscall.EEXIST
 		}

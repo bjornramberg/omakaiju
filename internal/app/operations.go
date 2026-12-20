@@ -10,13 +10,15 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
-// moverFailures converts the entries a mover could not move into the
-// failures a result reports.
+// copierFailures converts the entries a copy or move could not transfer
+// into the failures a result reports.
 //
-// A move that cannot even start an entry — because the destination is the
-// file itself, say — is reported the same way as one that failed halfway,
-// so the user sees every entry that did not arrive in one place.
-func moverFailures(copier *fs.Copier) []opFailure {
+// An entry that cannot even start — because the destination is the file
+// itself, say — is reported the same way as one that failed halfway or
+// whose source vanished mid-batch, so the user sees every entry that did
+// not arrive in one place. Per-entry failures no longer stop a batch, so
+// this list is the only place they surface.
+func copierFailures(copier *fs.Copier) []opFailure {
 	if copier == nil {
 		return nil
 	}

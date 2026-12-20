@@ -53,12 +53,15 @@ type TrashEntry struct {
 	// Name is the payload's name inside the trash. It is usually the
 	// original name, with .2, .3 and so on added when that name was taken.
 	Name string
-	// Path is the original path, as an absolute path.
+	// Path is the original path, as an absolute path. It is empty for an
+	// orphan payload with no info record, whose origin is unknown.
 	Path string
 	// DeletedAt is the time recorded in the info file. It is the zero time
-	// for an info file that does not record one.
+	// for an info file that does not record one and for an orphan payload
+	// with no info record.
 	DeletedAt time.Time
-	// PayloadPath and InfoPath are the two halves of the entry.
+	// PayloadPath and InfoPath are the two halves of the entry. InfoPath is
+	// empty for an orphan payload that has no info record.
 	PayloadPath string
 	InfoPath    string
 }
@@ -850,12 +853,15 @@ func ListTrash() ([]TrashEntry, error) {
 	return ListTrashAt(root)
 }
 
-// ListTrashAt lists the restorable entries in the trash rooted at root, newest
-// first. An entry is restorable when its info file parses and its payload is
-// still there (when files/ can be opened safely enough to tell); orphaned
-// payloads and damaged or foreign info files are skipped rather than
-// reported as something Restore would fail on. A trash that does not exist
-// lists as empty.
+// ListTrashAt lists the entries in the trash rooted at root, newest first.
+// A recorded entry is listed when its info file parses and its payload is
+// still there (when files/ can be opened safely enough to tell); damaged or
+// foreign info files are skipped rather than reported as something Restore
+// would fail on. A payload with no info record — left by a crash between
+// moving it and writing its record — is surfaced with empty Path and zero
+// DeletedAt (origin unknown) so it is visible and EmptyTrash can remove it;
+// listing never attempts to restore one. A trash that does not exist lists as
+// empty.
 //
 // The root is checked and pinned first, as in EmptyTrashAt: a symlinked or
 // foreign-owned trash root is refused outright rather than listed through.
@@ -875,14 +881,13 @@ func ListTrashAt(root string) ([]TrashEntry, error) {
 		return nil, err
 	}
 	defer rootFile.Close()
-	infoFile, err := openTrashSubdir(rootFile, "info")
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+	infoFile, infoErr := openTrashSubdir(rootFile, "info")
+	if infoErr != nil && !errors.Is(infoErr, os.ErrNotExist) {
+		return nil, infoErr
 	}
-	if err != nil {
-		return nil, err
+	if infoFile != nil {
+		defer infoFile.Close()
 	}
-	defer infoFile.Close()
 	// A files/ that cannot be opened safely (missing, symlinked, not a
 	// directory) makes payload existence unverifiable, not the listing
 	// itself an error: entries are still listed from their records, and
@@ -896,17 +901,23 @@ func ListTrashAt(root string) ([]TrashEntry, error) {
 	if filesFile != nil {
 		defer filesFile.Close()
 	}
+	if infoFile == nil && filesFile == nil {
+		return nil, nil
+	}
 
 	var entries []os.DirEntry
-	err = forEachDirEntry(infoFile, func(entry os.DirEntry) error {
-		entries = append(entries, entry)
-		return nil
-	})
-	if err != nil {
-		return nil, err
+	if infoFile != nil {
+		err = forEachDirEntry(infoFile, func(entry os.DirEntry) error {
+			entries = append(entries, entry)
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	list := make([]TrashEntry, 0, len(entries))
+	claimed := make(map[string]bool, len(entries))
 	for _, entry := range entries {
 		// Trash writes regular info files, so anything else is either not an
 		// entry or not ours to read through.
@@ -932,6 +943,7 @@ func ListTrashAt(root string) ([]TrashEntry, error) {
 		if !safeTrashEntryName(name) {
 			continue
 		}
+		claimed[name] = true
 		if filesFile != nil {
 			var st unix.Stat_t
 			if err := unix.Fstatat(int(filesFile.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
@@ -945,6 +957,32 @@ func ListTrashAt(root string) ([]TrashEntry, error) {
 			PayloadPath: filepath.Join(root, "files", name),
 			InfoPath:    filepath.Join(root, "info", entry.Name()),
 		})
+	}
+
+	// A payload with no record at all is an orphan: a crash between moving
+	// the payload into files/ and writing its info file leaves it invisible
+	// to a records-only listing. Report it with its payload name and an
+	// empty Path so the trash count includes it and EmptyTrash removes it;
+	// there is no record for Restore to use, so no restore is attempted from
+	// listing.
+	if filesFile != nil {
+		var payloads []os.DirEntry
+		if err := forEachDirEntry(filesFile, func(entry os.DirEntry) error {
+			payloads = append(payloads, entry)
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		for _, entry := range payloads {
+			name := entry.Name()
+			if !safeTrashEntryName(name) || claimed[name] {
+				continue
+			}
+			list = append(list, TrashEntry{
+				Name:        name,
+				PayloadPath: filepath.Join(root, "files", name),
+			})
+		}
 	}
 
 	// Newest first, and stable so entries deleted in the same second keep the
