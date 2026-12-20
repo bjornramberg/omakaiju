@@ -28,7 +28,7 @@ const doubleClickWindow = 500 * time.Millisecond
 // with the pointer, so it keeps the mouse, and handleMouse reaches it before
 // this gate.
 func (m Model) modalActive() bool {
-	return m.confirmEmptyTrash || m.confirmPermanentDelete || m.confirmDelete || m.confirmPaste ||
+	return m.confirmEmptyTrash || m.confirmPermanentDelete || m.confirmDelete || m.confirmPaste || m.confirmExtract ||
 		m.fuzzyActive || m.searchActive || m.keyListActive || m.trashActive || m.propertiesActive || m.bookmarksActive || m.mode != inputNone
 }
 

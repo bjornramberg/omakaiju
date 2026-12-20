@@ -46,7 +46,8 @@ The mouse works, and it is on by default:
   leaves the pane is just a click, and the `..` row cannot be dragged.
 * **Right click** a row for the menu of what can be done with it: open,
   rename, copy, mark and delete, plus Open in editor, Open in pager, Change
-  permissions, Create symlink and Properties. The menu opens under the pointer,
+  permissions, Create symlink, Properties, and Extract… for an archive. The
+  menu opens under the pointer,
   follows it as it moves, and answers to the arrow keys as well — `Enter` runs
   the highlighted action and `Esc` closes it.
 
@@ -97,6 +98,40 @@ terminal height instead of scrolling.
 directory, defaulting the name to `<entry>.link`. The target is the entry's
 absolute path, so the link stays valid if moved. Existing names are never
 replaced.
+
+### Extracting archives
+
+`alt+x` — or "Extract…" in the right-click menu of an archive-classified
+file — asks for a destination directory, prefilled with the archive's own
+directory. A relative destination is resolved against the active pane's
+directory, and `~` and `$VAR` expand as in the goto prompt. `Enter` confirms the
+destination, `Esc` cancels.
+
+Supported formats are `zip`, `tar`, `tar.gz`/`tgz`, `tar.bz2`/`tbz2`,
+`tar.xz`/`txz` and `rar`; a `.7z` is offered but fails with a plain unsupported
+error because no reader is built in. Encrypted RAR archives or members fail
+with an error instead of prompting for a password.
+
+Extraction is confined to the chosen destination. Entries with absolute or
+`..` names, symlinks, hardlinks, devices, FIFOs and other special members are
+skipped and counted. Every parent component under the destination is checked
+without following symlinks: an entry whose path would pass through a symlink
+or a non-directory is skipped, leaving anything outside the destination
+untouched. Files are written through a scratch file in the target directory
+and renamed into place, with mode bits masked to `0777` (setuid, setgid and
+sticky bits are never set from archive metadata) and the entry's mtime
+applied afterwards. Directories are created `0755`.
+
+If a safe entry would land on an existing file, a confirmation question names
+the conflict count and destination before anything is replaced. `Enter` and
+`Esc` mean no and leave the destination alone; an affirmative answer extracts
+with replacement.
+
+One extraction is capped at 100,000 entries and 1 GiB of file bytes. Exceeding
+either cap stops the extraction with an error; files already written stay in
+place. The result line reports `extracted N files to <dir>` and how many
+entries were skipped. Extraction runs in the background without a progress bar
+or cancel key in this version, and both panes reload when it finishes.
 
 ### Hidden files
 

@@ -102,6 +102,11 @@ type Model struct {
 	// already taken, so the user chooses overwrite, skip, or keep both.
 	confirmPaste bool
 	pastePlan    *pastePlan
+	// confirmExtract holds an extraction at the point where files already
+	// exist at the destination. Only an affirmative answer overwrites; Enter
+	// and Esc dismiss it without touching the destination.
+	confirmExtract bool
+	extractPlan    *extractPlan
 	// confirmEmptyTrash holds the quit prompt open while the user decides
 	// whether the home trash should be emptied on the way out.
 	confirmEmptyTrash bool
@@ -356,6 +361,9 @@ type Model struct {
 	// symlinkTarget is the path of the entry the Create symlink prompt will
 	// point the new link at; the new link is created beside it.
 	symlinkTarget string
+	// extractTarget is the archive path the extract destination prompt will
+	// extract, taken when the prompt opens.
+	extractTarget string
 
 	// crash holds the session's panic history. It is a pointer because Model
 	// is copied by value on every update, and a crash recorded during a

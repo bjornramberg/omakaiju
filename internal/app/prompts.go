@@ -48,6 +48,7 @@ func (m Model) handleInputKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.renameTarget = ""
 		m.chmodTargets = nil
 		m.symlinkTarget = ""
+		m.extractTarget = ""
 		m.setCursor(m.activePane, 0)
 		m.clampCursor(m.activePane)
 		return m, m.updatePreview()
@@ -216,12 +217,31 @@ func (m Model) commitInput() (tea.Model, tea.Cmd) {
 		}
 		m.setRestore(m.activePane, name)
 		return m, m.loadActive()
+
+	case inputExtract:
+		raw := m.inputBuf
+		archive := m.extractTarget
+		pane := m.activePane
+		m.mode = inputNone
+		m.inputBuf = ""
+		m.extractTarget = ""
+		if raw == "" || archive == "" {
+			return m, nil
+		}
+		dest := expandPath(raw, m.rawPath(m.activePane))
+		if abs, err := filepath.Abs(dest); err == nil {
+			dest = abs
+		}
+		m.opErr = nil
+		m.opResult = ""
+		return m, extractConflictCheckCmd(archive, dest, pane)
 	}
 
 	m.mode = inputNone
 	m.inputBuf = ""
 	m.chmodTargets = nil
 	m.symlinkTarget = ""
+	m.extractTarget = ""
 	return m, nil
 }
 

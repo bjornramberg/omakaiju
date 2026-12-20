@@ -112,6 +112,10 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleConfirmPaste(msg)
 	}
 
+	if m.confirmExtract {
+		return m.handleConfirmExtract(msg)
+	}
+
 	if m.fuzzyActive {
 		return m.handleFuzzyKeys(msg)
 	}
@@ -306,6 +310,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.startChangePermissions()
 	case nav.ActionProperties:
 		return m.startProperties()
+	case nav.ActionExtract:
+		return m.startExtract()
 	case nav.ActionTogglePreview:
 		m.previewHidden = !m.previewHidden
 		// Turning the preview off means cursor moves stop reading files for
