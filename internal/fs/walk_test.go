@@ -1,6 +1,8 @@
 package fs
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -57,5 +59,63 @@ func TestWalkDirDoesNotTruncateASmallTree(t *testing.T) {
 	}
 	if len(result.Files) != 5 {
 		t.Errorf("collected %d files, want 5", len(result.Files))
+	}
+}
+
+// A walk cancelled before it starts must say so distinctly rather than look
+// like an empty tree.
+func TestWalkDirCtxPreCancelledReturnsCanceled(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	result, err := WalkDirCtx(dir, ctx)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if len(result.Files) != 0 || result.Truncated {
+		t.Errorf("result = %+v, want no files and not truncated", result)
+	}
+}
+
+// cancelAfterChecks is a context that reports cancellation after a fixed
+// number of Err checks, so a mid-walk abort can be tested deterministically.
+type cancelAfterChecks struct {
+	context.Context
+	remaining int
+}
+
+func (c *cancelAfterChecks) Err() error {
+	if c.remaining <= 0 {
+		return context.Canceled
+	}
+	c.remaining--
+	return nil
+}
+
+// A walk cancelled while it is running must stop and report cancellation
+// instead of returning the prefix it happened to collect.
+func TestWalkDirCtxAbortsMidWalk(t *testing.T) {
+	old := walkLimit
+	walkLimit = 1000
+	defer func() { walkLimit = old }()
+
+	dir := t.TempDir()
+	for i := 0; i < 10; i++ {
+		if err := os.WriteFile(filepath.Join(dir, "f"+string(rune('0'+i))+".txt"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ctx := &cancelAfterChecks{Context: context.Background(), remaining: 2}
+	result, err := WalkDirCtx(dir, ctx)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if len(result.Files) != 0 || result.Truncated {
+		t.Errorf("cancelled walk returned %+v, want no partial result", result)
 	}
 }

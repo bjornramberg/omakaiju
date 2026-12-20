@@ -2,6 +2,7 @@ package fs
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -138,6 +139,55 @@ func ReadDirCapped(path string) ([]Entry, bool, error) {
 
 	SortEntries(result)
 	return result, truncated, nil
+}
+
+// CountDirEntries counts the entries in path, stopping at readDirLimit, with the
+// same cap and truncation rules as ReadDirCapped.
+//
+// It reads names in batches with Readdirnames rather than building an Entry and
+// statting each one: the preview only needs the count, so the per-entry
+// allocation and metadata calls ReadDirCapped makes would be wasted work. The
+// second result reports that more entries exist past the cap, exactly as
+// ReadDirCapped does.
+func CountDirEntries(path string) (int, bool, error) {
+	f, err := openDirNonBlocking(path)
+	if err != nil {
+		return 0, false, err
+	}
+	defer f.Close()
+
+	count := 0
+	for count < readDirLimit {
+		batch := readDirBatch
+		if remaining := readDirLimit - count; remaining < batch {
+			batch = remaining
+		}
+		names, err := f.Readdirnames(batch)
+		count += len(names)
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return 0, false, err
+		}
+		if len(names) == 0 {
+			break
+		}
+	}
+
+	// Reaching the limit exactly at the directory's end is a whole directory,
+	// not a truncated count: one peek entry past the limit tells the two apart,
+	// the same check ReadDirCapped makes.
+	truncated := false
+	if count >= readDirLimit {
+		extra, err := f.Readdirnames(1)
+		if len(extra) > 0 {
+			truncated = true
+		} else if err != nil && !errors.Is(err, io.EOF) {
+			return 0, false, err
+		}
+	}
+	return count, truncated, nil
 }
 
 // SortMode selects the ordering applied to a pane listing. The cycle is
@@ -936,6 +986,18 @@ type WalkResult struct {
 // and reports that it did, so the caller can tell the user the results are
 // partial rather than pretending the tree ended there.
 func WalkDir(root string) (WalkResult, error) {
+	return WalkDirCtx(root, context.Background())
+}
+
+// WalkDirCtx is WalkDir with cancellation. The walk checks ctx between
+// entries and stops when it is done, returning ctx.Err() instead of a partial
+// result: work for a search the user has already moved on from should not keep
+// walking a slow tree or present what it happened to collect as the answer.
+func WalkDirCtx(root string, ctx context.Context) (WalkResult, error) {
+	if err := ctx.Err(); err != nil {
+		return WalkResult{}, err
+	}
+
 	var files []string
 	truncated := false
 	visited := 0
@@ -944,6 +1006,9 @@ func WalkDir(root string) (WalkResult, error) {
 	// whole tree under root, including dot-dirs, vendored deps and caches.
 	// It is allowed to be expensive while the finder runs.
 	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
 		if err != nil {
 			return nil
 		}
@@ -960,6 +1025,12 @@ func WalkDir(root string) (WalkResult, error) {
 		files = append(files, path)
 		return nil
 	})
+	if err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return WalkResult{}, cerr
+		}
+		return WalkResult{Files: files, Truncated: truncated}, err
+	}
 	sort.Strings(files)
-	return WalkResult{Files: files, Truncated: truncated}, err
+	return WalkResult{Files: files, Truncated: truncated}, nil
 }

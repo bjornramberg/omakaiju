@@ -274,27 +274,35 @@ func (m *Model) cycleSort(pane int) fs.SortMode {
 
 // visibleFiles returns the pane's listing after filtering.
 //
-// The result is never the model's own backing array: with no filter active
-// the caller gets a copy, and filtering already allocates. A caller that
-// reorders the slice it is handed therefore cannot change the model — and a
-// panic after such a change cannot leave it behind in the restored state.
+// With no filter active the pane's own backing slice is returned directly:
+// copying the listing on every frame and on every key press was #108's cost.
+// An audit of every caller — the two paneViews draws and the debug count in
+// view.go, mouse hit-testing and drag state, keys.go, operations.go, the
+// context menu, preview.go, state.go, and the reload/receipt paths in
+// update.go — found no caller that sorts, reorders, or writes into the returned
+// slice; they only index, range, take entries by value, or read its length.
+// ui.Pane likewise only reads Files for row math, rendering and hit-testing.
+// The raw listing itself is never sorted in place: applySort replaces it with
+// sortEntriesCopy, and a directory load assigns a fresh slice.
+//
+// Filtering allocates its own slice in nav.FilterEntries, so a filtered result
+// is independent of the raw listing. A future caller that needs to sort or
+// modify the returned entries must copy first: the unfiltered slice belongs to
+// the model, Model is copied by value on every update, and an in-place write
+// would leak out of a failed update into the state crash recovery restores.
 func (m Model) visibleFiles(pane int) []fs.Entry {
 	files := m.rawFiles(pane)
 	if filter := m.filterOf(pane); filter != "" {
 		return nav.FilterEntries(files, filter)
 	}
-	out := make([]fs.Entry, len(files))
-	copy(out, files)
-	return out
+	return files
 }
 
 // visibleCount is how many rows the pane's listing has after filtering,
-// without copying the listing to find out.
+// without allocating to find out.
 //
-// visibleFiles copies the file list so a caller cannot reorder the model's
-// backing array, and the scroll reconciliation runs on every cursor move. This
-// asks the cheap question — how many rows are there? — so that path does not
-// allocate a copy per keypress.
+// With no filter the raw length answers it; with one, the filtered listing is
+// built (its allocation belongs to the filter) and measured.
 func (m Model) visibleCount(pane int) int {
 	if m.filterOf(pane) == "" {
 		return len(m.rawFiles(pane))

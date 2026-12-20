@@ -1,10 +1,13 @@
 package ui
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -210,6 +213,85 @@ func TestPreviewReadersRefuseFIFO(t *testing.T) {
 	}
 }
 
+// A preview whose loading context is already cancelled must return at once
+// with cancellation as the error instead of reading the file.
+func TestLoadCtxCancelledBeforeStartReturnsPromptly(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "large.txt")
+	data := strings.Repeat("one line of a file that is never read\n", 4000)
+	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	start := time.Now()
+	c := LoadCtx(ctx, path, config.DefaultTheme())
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("cancelled preview took %v, want a prompt abort", elapsed)
+	}
+	if c.Kind != KindError || !errors.Is(c.Err, context.Canceled) {
+		t.Fatalf("Kind = %v, Err = %v, want KindError with context.Canceled", c.Kind, c.Err)
+	}
+}
+
+// A reader that wraps chunks must stop at the next chunk once the context is
+// cancelled instead of reading out the rest of its cap.
+func TestContextReaderStopsBetweenChunks(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	r := &cancellingReader{cancel: cancel, data: []byte("first chunk\n")}
+
+	got, err := io.ReadAll(ctxReader{ctx: ctx, r: r})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if string(got) != "first chunk\n" {
+		t.Errorf("read %q, want only the first chunk before the next check", got)
+	}
+}
+
+type cancellingReader struct {
+	cancel context.CancelFunc
+	data   []byte
+	read   bool
+}
+
+func (r *cancellingReader) Read(p []byte) (int, error) {
+	if r.read {
+		return 0, io.EOF
+	}
+	r.read = true
+	n := copy(p, r.data)
+	r.cancel()
+	return n, nil
+}
+
+// Cancelling while the highlighter is producing tokens stops it and returns
+// the original source rather than half-coloured output.
+func TestHighlightCtxStopsWhenCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	src := "package main\n\nfunc main() {\n\tprintln(\"hi\")\n}\n"
+	if got := HighlightCtx(ctx, "main.go", src, OmarchyStyle(config.DefaultTheme())); got != src {
+		t.Errorf("cancelled highlight returned %q, want the original source", got)
+	}
+}
+
+// A cancelled readTextHeadCtx reports cancellation promptly.
+func TestReadTextHeadCtxCancelled(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "lines.txt")
+	if err := os.WriteFile(path, []byte("a\nb\nc\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, _, err := readTextHeadCtx(ctx, path, previewTextLines, previewTextBytes)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+}
+
 // A normal file previews its contents and says how many lines it has; a file
 // longer than the panel says how many it left out. That is the live path's
 // contract, and it must not change when the duplicate reader goes away.
@@ -255,6 +337,31 @@ func TestTextPreviewShowsContentAndLineCount(t *testing.T) {
 	}
 	if strings.Contains(out, fmt.Sprintf("line %02d", maxVisible)) {
 		t.Errorf("preview drew line %d, past the panel's visible rows:\n%s", maxVisible, out)
+	}
+}
+
+// A directory preview counts its entries, including directories, and marks
+// the count as exact when the directory is under the cap.
+func TestDirectoryPreviewCountsEntries(t *testing.T) {
+	dir := t.TempDir()
+	for i := 0; i < 3; i++ {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("f%d.txt", i)), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	c := Load(dir, config.DefaultTheme())
+	if c.Kind != KindDirectory {
+		t.Fatalf("Kind = %v, want KindDirectory (Err = %v)", c.Kind, c.Err)
+	}
+	if c.Count != 4 {
+		t.Errorf("Count = %d, want 4", c.Count)
+	}
+	if c.DirTruncated {
+		t.Error("DirTruncated = true for a directory under the cap")
 	}
 }
 

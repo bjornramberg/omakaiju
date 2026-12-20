@@ -71,10 +71,10 @@ security findings are #101–#111, extraction is #95.
   its record file is longer than the filesystem allows.
 * **There is no limit on the number of files a copy will queue**, and one
   unreadable source aborts the whole batch rather than that one entry.
-* **Blocking filesystem calls happen on the event loop (#106)**: a stat, a trash
+* **Blocking filesystem calls happen on the event loop**: a stat, a trash
   listing, emptying a trash, the per-event preview stamp. On a stalled mount
   the whole interface freezes and quitting looks broken.
-* **Preview and fuzzy work cannot be cancelled (#107).** Holding the cursor key over
+* **Preview and fuzzy work cannot be cancelled.** Holding the cursor key over
   a slow directory starts a read per movement, none of them cancellable; the
   stale result is discarded after the fact, but the work still runs.
 * **Nothing sweeps up after a crash.** A killed copy leaves its scratch
@@ -87,10 +87,10 @@ security findings are #101–#111, extraction is #95.
   filesystems without `rename2` is the remaining check-then-rename.)
   a user pastes into an issue carries the builder's filesystem layout. The
   Makefile and CI use it; GoReleaser does not.
-* **The file listing is copied on every frame (#108)**, so a directory with a
+* **The file listing is copied on every frame**, so a directory with a
   hundred thousand entries costs a copy per frame and per key press. (The
   200k-entry read cap bounds this; it does not remove the copy.)
-* **The preview reads a whole directory to count its entries (#108)**, duplicating
+* **The preview reads a whole directory to count its entries**, duplicating
   what the pane already knows (now capped at 200k entries, still a separate
   read per preview).
 

@@ -231,9 +231,11 @@ type previewLoadedMsg struct {
 	// path is the file the preview belongs to. A preview for a file the
 	// cursor has already left is stale and is dropped.
 	path string
-	// stamp identifies the file's contents at the time it was read: its size
-	// and modification time. A preview keyed on the path alone would keep
-	// showing a file that has since been edited, overwritten or replaced.
+	// stamp identifies the file's contents at the time the background load
+	// statted it: its size and modification time. It is computed off the
+	// event loop and returned with the result. A preview keyed on the path
+	// alone would keep showing a file that has since been edited, overwritten
+	// or replaced.
 	stamp string
 	// version is the preview generation the load was started for. The
 	// highlighted text is produced with the palette that was current when

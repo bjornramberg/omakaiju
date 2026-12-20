@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -87,7 +88,11 @@ type Model struct {
 	// confirmEmptyTrash holds the quit prompt open while the user decides
 	// whether the home trash should be emptied on the way out.
 	confirmEmptyTrash bool
-	opResult          string
+	// quitPending marks a quit request whose trash check or trash empty is
+	// running in a command. A second quit press while one is in flight must
+	// not start another check racing it.
+	quitPending bool
+	opResult    string
 
 	// marked accumulates entries selected with m for a bulk move to the other
 	// pane. Keyed by absolute path so it survives directory changes.
@@ -151,9 +156,10 @@ type Model struct {
 	// previewCacheStamp identifies the version of that file previewContent
 	// was read from. Together with the path it is the preview's identity.
 	previewCacheStamp string
-	// previewStamp identifies the version of the file the preview is asking
-	// for. Together with previewPath it names the preview that should be on
-	// screen, whether it has arrived yet or not.
+	// previewStamp identifies the version of the file whose content is on
+	// screen (or cached). The stamp is read from the file inside the preview
+	// load's goroutine, never on the event loop, and moves with an accepted
+	// result; "" means no cached stamp is known yet.
 	previewStamp string
 	// previewVersion identifies the preview being asked for. It moves on
 	// whenever that preview changes — another file, another version of the
@@ -169,6 +175,15 @@ type Model struct {
 	// previewLoading marks the window between asking for a preview and
 	// it arriving.
 	previewLoading bool
+	// previewDirty records that updatePreview was called again while a load
+	// for the same preview was in flight. The running load's stamp was read
+	// before that call, so it may be stale; the receipt runs one more check
+	// instead of trusting it.
+	previewDirty bool
+	// previewCancel stops the preview load in flight. A new preview load
+	// cancels this one so work for a file the cursor has left stops in its
+	// reader instead of finishing for a screen that is gone.
+	previewCancel context.CancelFunc
 	// previewRender remembers the last drawn preview so an unchanged one
 	// is not redrawn on every frame.
 	previewRender *previewRenderCache
@@ -188,6 +203,9 @@ type Model struct {
 	// query, so a slow run that finishes after a faster one is dropped
 	// instead of overwriting the newer results.
 	fuzzyGen int
+	// fuzzyCancel stops the walk in flight. Closing the finder, or starting
+	// another walk, cancels the old one so a large tree stops being walked.
+	fuzzyCancel context.CancelFunc
 	// fuzzyTruncated reports that the walk stopped at its limit, so the
 	// results cover only part of the tree.
 	fuzzyTruncated bool

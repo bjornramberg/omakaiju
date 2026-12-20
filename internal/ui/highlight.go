@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"context"
 	"strings"
 
 	"github.com/alecthomas/chroma/v2"
@@ -97,12 +98,28 @@ func parseColour(s string) chroma.Colour {
 // HighlightLines colourises source lines for the preview, returning nil when
 // the content cannot be highlighted so callers can fall back to raw lines.
 func HighlightLines(path string, lines []string, theme config.Theme) []string {
+	return HighlightLinesCtx(context.Background(), path, lines, theme)
+}
+
+// HighlightLinesCtx is HighlightLines with cancellation. A cancelled highlight
+// returns nil quickly; the preview it was built for is gone and must not be
+// drawn with half a palette.
+func HighlightLinesCtx(ctx context.Context, path string, lines []string, theme config.Theme) []string {
+	if err := ctx.Err(); err != nil {
+		return nil
+	}
 	if len(lines) == 0 {
 		return nil
 	}
 
 	source := strings.Join(lines, "\n")
-	highlighted := splitLines(Highlight(path, source, OmarchyStyle(theme)))
+	if err := ctx.Err(); err != nil {
+		return nil
+	}
+	highlighted := splitLines(HighlightCtx(ctx, path, source, OmarchyStyle(theme)))
+	if err := ctx.Err(); err != nil {
+		return nil
+	}
 	if len(highlighted) == 0 {
 		return nil
 	}
@@ -130,6 +147,16 @@ func lexerFor(filename, source string) chroma.Lexer {
 // any lexer or formatter error falls back to the original source so the preview
 // always shows something readable.
 func Highlight(filename, source string, style *chroma.Style) string {
+	return HighlightCtx(context.Background(), filename, source, style)
+}
+
+// HighlightCtx is Highlight with cancellation. The token iterator checks ctx
+// between tokens, so a long file stops colouring at the next token and returns
+// the original source; callers check ctx before using the result.
+func HighlightCtx(ctx context.Context, filename, source string, style *chroma.Style) string {
+	if err := ctx.Err(); err != nil {
+		return source
+	}
 	if strings.TrimSpace(source) == "" {
 		return source
 	}
@@ -146,9 +173,23 @@ func Highlight(filename, source string, style *chroma.Style) string {
 	if err != nil {
 		return source
 	}
+	if err := ctx.Err(); err != nil {
+		return source
+	}
+	stopped := false
+	tokens := chroma.Iterator(func() chroma.Token {
+		if ctx.Err() != nil {
+			stopped = true
+			return chroma.EOF
+		}
+		return iterator()
+	})
 
 	var buf bytes.Buffer
-	if err := formatters.TTY16m.Format(&buf, style, iterator); err != nil {
+	if err := formatters.TTY16m.Format(&buf, style, tokens); err != nil {
+		return source
+	}
+	if stopped || ctx.Err() != nil {
 		return source
 	}
 	return buf.String()

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -71,8 +72,8 @@ type Content struct {
 	Hex string
 	// Count is the number of items in a directory.
 	Count int
-	// DirTruncated reports that the directory held more items than the read
-	// cap collected (see fs.ReadDirCapped), so Count is a prefix of it. The
+	// DirTruncated reports that the directory held more items than the count
+	// cap reached (see fs.CountDirEntries), so Count is a prefix of it. The
 	// panel marks the count rather than presenting it as exact.
 	DirTruncated bool
 	// Meta describes a file with no richer preview.
@@ -102,6 +103,17 @@ const previewHexBytes = 256
 // Every disk read the preview needs happens here, in the background, so the
 // render path can draw what it is given without touching the filesystem.
 func Load(path string, theme config.Theme) Content {
+	return LoadCtx(context.Background(), path, theme)
+}
+
+// LoadCtx is Load with cancellation. The preview may be superseded before it
+// is gathered — the user moved the cursor on — so a cancelled load reports
+// ctx.Err() as the preview's error instead of finishing the read and
+// highlight for a screen that no longer exists.
+func LoadCtx(ctx context.Context, path string, theme config.Theme) Content {
+	if err := ctx.Err(); err != nil {
+		return Content{Kind: KindError, Err: err}
+	}
 	if path == "" {
 		return Content{Kind: KindEmpty}
 	}
@@ -110,43 +122,68 @@ func Load(path string, theme config.Theme) Content {
 	if err != nil {
 		return Content{Kind: KindError, Err: err}
 	}
+	if err := ctx.Err(); err != nil {
+		return Content{Kind: KindError, Err: err}
+	}
 
 	if info.IsDir() {
-		entries, truncated, err := fs.ReadDirCapped(path)
+		count, truncated, err := fs.CountDirEntries(path)
 		if err != nil {
 			return Content{Kind: KindError, Err: err}
 		}
-		return Content{Kind: KindDirectory, Count: len(entries), DirTruncated: truncated}
+		if err := ctx.Err(); err != nil {
+			return Content{Kind: KindError, Err: err}
+		}
+		return Content{Kind: KindDirectory, Count: count, DirTruncated: truncated}
 	}
 
 	switch fs.DetectFileType(path) {
 	case fs.FileTypeText:
-		lines, truncated, err := readTextHead(path, previewTextLines, previewTextBytes)
+		lines, truncated, err := readTextHeadCtx(ctx, path, previewTextLines, previewTextBytes)
 		if err != nil {
 			// An unreadable file must say so; a silent empty preview would
 			// look like a file with no content.
 			return Content{Kind: KindError, Err: err}
 		}
+		if err := ctx.Err(); err != nil {
+			return Content{Kind: KindError, Err: err}
+		}
 		// Clean at ingest so neither the highlighter nor the preview
 		// cache ever holds raw bytes from the file.
 		lines = SanitizeContentLines(lines)
+		if err := ctx.Err(); err != nil {
+			return Content{Kind: KindError, Err: err}
+		}
+		highlighted := HighlightLinesCtx(ctx, path, lines, theme)
+		if err := ctx.Err(); err != nil {
+			return Content{Kind: KindError, Err: err}
+		}
 		return Content{
 			Kind:          KindText,
 			Text:          lines,
-			Highlighted:   HighlightLines(path, lines, theme),
+			Highlighted:   highlighted,
 			TextTruncated: truncated,
 		}
 	case fs.FileTypeBinary:
-		hex, err := hexDump(path, previewHexBytes)
+		hex, err := hexDumpCtx(ctx, path, previewHexBytes)
 		if err != nil {
+			return Content{Kind: KindError, Err: err}
+		}
+		if err := ctx.Err(); err != nil {
 			return Content{Kind: KindError, Err: err}
 		}
 		return Content{Kind: KindBinary, Hex: hex}
 	case fs.FileTypeImage:
+		if err := ctx.Err(); err != nil {
+			return Content{Kind: KindError, Err: err}
+		}
 		return Content{Kind: KindImage, Meta: metadataOf(info)}
 	case fs.FileTypeArchive:
 		entries, truncated, err := fs.ListArchive(path)
 		if err != nil {
+			return Content{Kind: KindError, Err: err}
+		}
+		if err := ctx.Err(); err != nil {
 			return Content{Kind: KindError, Err: err}
 		}
 		return Content{
@@ -155,6 +192,9 @@ func Load(path string, theme config.Theme) Content {
 			ArchiveTruncated: truncated,
 		}
 	default:
+		if err := ctx.Err(); err != nil {
+			return Content{Kind: KindError, Err: err}
+		}
 		return Content{Kind: KindMetadata, Meta: metadataOf(info)}
 	}
 }
@@ -178,6 +218,17 @@ func metadataOf(info os.FileInfo) Metadata {
 // for a writer that may never come and a device is refused before it has no
 // end to read.
 func readTextHead(path string, maxLines, maxBytes int) ([]string, bool, error) {
+	return readTextHeadCtx(context.Background(), path, maxLines, maxBytes)
+}
+
+// readTextHeadCtx is readTextHead with cancellation. The context is checked
+// before the open, between buffered reads and between lines, so a preview for
+// a file the user has moved away from stops at the next chunk rather than
+// reading out its whole cap.
+func readTextHeadCtx(ctx context.Context, path string, maxLines, maxBytes int) ([]string, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
 	f, err := fs.OpenRegularNonBlocking(path)
 	if err != nil {
 		return nil, false, err
@@ -188,11 +239,17 @@ func readTextHead(path string, maxLines, maxBytes int) ([]string, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
 
-	reader := bufio.NewReaderSize(io.LimitReader(f, int64(maxBytes)), 32*1024)
+	reader := bufio.NewReaderSize(ctxReader{ctx: ctx, r: io.LimitReader(f, int64(maxBytes))}, 32*1024)
 	lines := make([]string, 0, min(maxLines, 64))
 	used := 0
 	for len(lines) < maxLines && used < maxBytes {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
 		line, readErr := reader.ReadString('\n')
 		if len(line) > 0 {
 			// Match bufio.Scanner, which the old reader used: line endings
@@ -220,6 +277,9 @@ func readTextHead(path string, maxLines, maxBytes int) ([]string, bool, error) {
 			return lines, false, readErr
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
 
 	truncated := info.Size() > int64(maxBytes)
 	if !truncated && len(lines) >= maxLines {
@@ -229,7 +289,25 @@ func readTextHead(path string, maxLines, maxBytes int) ([]string, bool, error) {
 			truncated = true
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
 	return lines, truncated, nil
+}
+
+// ctxReader checks ctx before every Read, so a reader built on chunks — the
+// buffered line reader, a bounded copy — stops at the next chunk when the
+// context is cancelled instead of finishing the whole cap.
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
 }
 
 // truncateUTF8 cuts s to at most n bytes without leaving a partial rune at the
@@ -260,6 +338,15 @@ func truncateUTF8(s string, n int) string {
 // promptly rather than blocking the preview worker and a device is refused
 // before it is opened.
 func hexDump(path string, maxBytes int) (string, error) {
+	return hexDumpCtx(context.Background(), path, maxBytes)
+}
+
+// hexDumpCtx is hexDump with cancellation. The open and the bounded read are
+// checked against ctx so a cancelled preview stops before formatting rows.
+func hexDumpCtx(ctx context.Context, path string, maxBytes int) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	f, err := fs.OpenRegularNonBlocking(path)
 	if err != nil {
 		return "", err
@@ -268,9 +355,15 @@ func hexDump(path string, maxBytes int) (string, error) {
 
 	buf := make([]byte, maxBytes)
 	n, _ := f.Read(buf)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 
 	var sb strings.Builder
 	for i := 0; i < n; i += 16 {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		end := i + 16
 		if end > n {
 			end = n
@@ -288,6 +381,9 @@ func hexDump(path string, maxBytes int) (string, error) {
 		}
 
 		fmt.Fprintf(&sb, "%08x  %-48s  %s\n", i, hexPart, asciiPart)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 	return sb.String(), nil
 }

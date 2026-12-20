@@ -48,6 +48,17 @@ func TestPasteEstimatesSizeInTheCommand(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("paste should dispatch a command")
 	}
+
+	// The conflict check runs first, in its own command; the copy command it
+	// triggers carries the size walk.
+	updated, cmd = m.Update(cmd())
+	m = updated.(Model)
+	if walked {
+		t.Fatal("the conflict check ran the paste size walk")
+	}
+	if cmd == nil {
+		t.Fatal("a conflict-free paste should dispatch the copy command")
+	}
 	// The user is told the work is starting while the command is pending.
 	if want := "copying 1 file(s)..."; m.opResult != want {
 		t.Errorf("opResult = %q, want %q", m.opResult, want)

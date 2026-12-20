@@ -23,15 +23,31 @@ func TestPasteKeepBothRefusesNameTakenAfterChoosing(t *testing.T) {
 		t.Fatal("a paste over an existing file should ask what to do")
 	}
 
-	updated, cmd := m.Update(key('k'))
+	// Answering keep-both dispatches the name-planning command.
+	updated, planCmd := m.Update(key('k'))
+	m = updated.(Model)
+	if planCmd == nil {
+		t.Fatal("keep both should dispatch a plan command")
+	}
+	planMsg := planCmd()
+	plan, ok := planMsg.(keepBothReadyMsg)
+	if !ok {
+		t.Fatalf("keep-both plan returned %T, want keepBothReadyMsg", planMsg)
+	}
+	if len(plan.items) != 1 || filepath.Base(plan.items[0].dst) != "alpha (1).txt" {
+		t.Fatalf("planned items = %+v, want the free name alpha (1).txt", plan.items)
+	}
+
+	// The planning command has chosen the free name "alpha (1).txt" and the
+	// cursor is aimed at it; run its receipt to dispatch the copy.
+	updated, cmd := m.Update(planMsg)
 	m = updated.(Model)
 	if cmd == nil {
 		t.Fatal("keep both should dispatch a copy command")
 	}
 
-	// The copy has not run yet, but the free name "alpha (1).txt" has already
-	// been chosen and the cursor aimed at it. A racing writer takes that name
-	// before the copy commits.
+	// The copy has not run yet. A racing writer takes the chosen name before
+	// the copy commits.
 	const raced = "arrived in between"
 	racedPath := filepath.Join(dst, "alpha (1).txt")
 	if err := os.WriteFile(racedPath, []byte(raced), 0o644); err != nil {
