@@ -1,14 +1,17 @@
 ## Keybindings
 
-The complete list of what the app binds. It is compared with the code on
-every build, so it cannot drift away from what the keys actually do.
+The list of what the app binds, compared with the code on every build so it
+cannot drift away from what the keys actually do. The one deliberate exception
+is `Shift+B`, which toggles the hidden debug pane and is left out of the tables
+by design; see the Debug pane section in [Architecture](architecture.md).
 
 ### Navigation
 | Key | Action |
 |-----|--------|
-| `↑` / `↓` / `←` / `→` | Move cursor (cursor restores to exited dirname on `←`) |
-| `Enter` | Enter directory, or open file with the desktop handler (`gio open`, `xdg-open` fallback) |
+| `↑` / `↓` | Move cursor |
+| `←` | Parent directory (cursor restores to the exited dirname) |
 | `→` | Enter directory only (never opens files) |
+| `Enter` | Enter directory, or open file with the desktop handler (`gio open`, `xdg-open` fallback) |
 | `Tab` | Toggle active pane |
 | `pgup` | Page up |
 | `pgdown` | Page down |
@@ -19,7 +22,7 @@ every build, so it cannot drift away from what the keys actually do.
 ### Jump (Space + letter)
 | Key | Action |
 |-----|--------|
-| `Space` + `a`–`z` | Jump to first file starting with letter (sorting-aware, wraps) |
+| `Space` + `a`–`z` | Jump to first file starting with letter (sorting-aware) |
 
 ### File Operations (Shift + key)
 | Key | Action |

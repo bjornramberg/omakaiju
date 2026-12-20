@@ -48,7 +48,9 @@ func (b BottomBar) Render() string {
 	}
 
 	if b.Error != "" {
-		return b.line(b.Theme.ErrorText().Render(" Error: " + SanitizeName(b.Error)))
+		avail := b.contentWidth() - DisplayWidth(" Error: ")
+		msg := TruncateEnd(SanitizeName(b.Error), avail)
+		return b.line(b.Theme.ErrorText().Render(" Error: " + msg))
 	}
 
 	if b.Input != "" {
@@ -64,8 +66,10 @@ func (b BottomBar) Render() string {
 
 	if b.OpResult != "" {
 		// Operation results quote file names, which are filesystem data and
-		// may contain bytes the terminal would interpret.
-		return b.line(b.Theme.AccentText().Render(" " + SanitizeName(b.OpResult)))
+		// may contain bytes the terminal would interpret. The end is cut
+		// with an ellipsis so a clipped result is not mistaken for all of it.
+		msg := TruncateEnd(SanitizeName(b.OpResult), b.contentWidth()-1)
+		return b.line(b.Theme.AccentText().Render(" " + msg))
 	}
 
 	hints := b.Theme.StatusText().Render("shift+k:keys  q:quit")

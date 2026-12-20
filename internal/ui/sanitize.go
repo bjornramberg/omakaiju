@@ -99,6 +99,11 @@ func sanitize(s string, keepTabs bool) string {
 // covers invalid encoding; a genuine U+FFFD is replaced with itself, which is
 // harmless. A tab is unsafe too, but sanitize handles it first because the two
 // paths treat it differently.
+//
+// Bidi and format controls are unsafe as well even though they print nothing:
+// they tell the terminal to reorder or hide the surrounding text, so a name
+// can read as one extension while the filesystem has another. Replacing them
+// keeps every name the text it appears to be.
 func unsafeRune(r rune) bool {
 	switch {
 	case r == utf8.RuneError:
@@ -106,6 +111,14 @@ func unsafeRune(r rune) bool {
 	case r < 0x20:
 		return true
 	case r >= 0x7f && r <= 0x9f:
+		return true
+	case r == 0x061C: // Arabic Letter Mark
+		return true
+	case r >= 0x200E && r <= 0x200F: // left-to-right and right-to-left marks
+		return true
+	case r >= 0x202A && r <= 0x202E: // bidi embeddings, overrides and pop
+		return true
+	case r >= 0x2066 && r <= 0x2069: // bidi isolates
 		return true
 	}
 	return false

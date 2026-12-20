@@ -35,6 +35,25 @@ func narrowPreviewModel(t *testing.T, width, height int) (Model, string) {
 	return m, path
 }
 
+// At the advertised minimum size a pane must still show an entry. The height
+// accounts for the bars, the pane frame, header, and parent row; one row
+// shorter leaves no room for the listing and must be refused.
+func TestMinimumTerminalShowsFilename(t *testing.T) {
+	m, _ := narrowPreviewModel(t, ui.MinWidth, ui.MinHeight)
+	view := plainText(m.View().Content)
+	if strings.Contains(view, "too small") {
+		t.Fatalf("%dx%d should be usable:\n%s", ui.MinWidth, ui.MinHeight, view)
+	}
+	if !strings.Contains(view, "only.txt") {
+		t.Errorf("%dx%d does not show the filename:\n%s", ui.MinWidth, ui.MinHeight, view)
+	}
+
+	m.width, m.height = ui.MinWidth, ui.MinHeight-1
+	if view := plainText(m.View().Content); !strings.Contains(view, "too small") {
+		t.Errorf("%dx%d should be too small:\n%s", ui.MinWidth, ui.MinHeight-1, view)
+	}
+}
+
 // When the layout has given the preview's column to the file panes, there is
 // nothing to show it in, so gathering it would be a full read and highlight
 // whose result is thrown away.

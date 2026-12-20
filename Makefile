@@ -22,7 +22,7 @@ VERSION := $(shell \
 	fi)
 LDFLAGS := -s -w -X github.com/bjornramberg/omakaiju/internal/version.Version=$(VERSION)
 
-.PHONY: all build run install clean lint test race check fmt tidy fuzz arm64 vuln static shell installer docs
+.PHONY: all build run install clean lint test race check fmt tidy fuzz arm64 vuln static actionlint shell installer docs
 
 all: build
 
@@ -97,6 +97,12 @@ vuln:
 # same reason as the scanner above.
 static:
 	go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+
+# The workflow files are code too: a typo in an action input or expression
+# otherwise only shows up when the workflow next runs. Pinned for the same
+# reason as the tools above.
+actionlint:
+	go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/*.yml
 
 # The installer and its test are shell; they are checked like any other code.
 shell:

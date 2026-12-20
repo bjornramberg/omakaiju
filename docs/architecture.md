@@ -20,7 +20,7 @@ directory being listed and with the theme in use.
 
 ## Previews & Asset Preloading
 
-* **Text files:** Chroma syntax highlighting with line numbers.
+* **Text files:** Chroma syntax highlighting.
 * **Binaries:** Automatic hex dump view.
 * **Archives:** Full table-of-contents listings for `.zip`, `.tar`, and `.tgz`.
 * **Images:** Metadata-only preview to keep memory usage minimal.
