@@ -136,16 +136,11 @@ trashes still needs mount-table discovery in fs.)
   them, and the trash view only knows the home trash).
   (#42); yank still takes only the cursor entry, so marking fifty files and
   pasting copies one.
-* **Open a file in an editor or a pager** (medium). On a machine with no
   desktop handler there is currently no way to read or edit a file.
-* **Directory history: back and forward** (medium).
   deliberately today).
   clipboard (small).
   trash view works; the home trash has a quit-time prompt today).
-* **Bookmarks and places** (small).
-* **A properties overlay** — owner, group, inode, link target (small to
   medium).
-* **Changing permissions, and creating a symlink** (small).
   flags between runs — that last one needs the config decision below.
 * **Mounts, and unmounting a removable disk** (medium).
 * **A configuration file, and a way to restore the last session** (small to
@@ -181,8 +176,9 @@ trashes still needs mount-table discovery in fs.)
 5. **Features, cheapest first.** Done: trash restore UI, marked-set copy,
    mark bulk actions (batch-10); fuzzy finds directories, sort by date/kind,
    hide-dotfiles toggle, scrolling preview, starting directory and
-   print-dir-on-exit (batch-11). Remaining: editor/pager opening,
-   properties overlay, chmod/symlink, then the larger items (history,
-   bookmarks, config/session, search, mounts) and the two open decisions
-   (config file, command line). Archive formats and extraction ride
-   along in #79/#95.
+   print-dir-on-exit (batch-11); editor/pager opening, properties
+   overlay, chmod/symlink creation, bookmarks and directory history
+   (batch-12). Remaining: per-filesystem trash discovery, session
+   restore, search by content/date/size/kind, mounts, and the two
+   open decisions (config file, command line). Archive formats and
+   extraction ride along in #79/#95.

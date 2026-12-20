@@ -41,13 +41,13 @@ func termKey(id string) tea.KeyMsg {
 
 	switch base {
 	case "esc":
-		return tea.KeyPressMsg(tea.Key{Code: tea.KeyEscape})
+		return tea.KeyPressMsg(tea.Key{Code: tea.KeyEscape, Mod: mod})
 	case "enter":
-		return tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter})
+		return tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter, Mod: mod})
 	case "tab":
-		return tea.KeyPressMsg(tea.Key{Code: tea.KeyTab})
+		return tea.KeyPressMsg(tea.Key{Code: tea.KeyTab, Mod: mod})
 	case "space":
-		return tea.KeyPressMsg(tea.Key{Code: tea.KeySpace, Text: " "})
+		return tea.KeyPressMsg(tea.Key{Code: tea.KeySpace, Text: " ", Mod: mod})
 	case "up":
 		return tea.KeyPressMsg(tea.Key{Code: tea.KeyUp, Mod: mod})
 	case "down":

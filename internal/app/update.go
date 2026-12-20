@@ -163,8 +163,10 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// The listing never arrived, so the path is not committed. The
 			// header keeps naming the directory whose rows are on screen,
 			// and the failure is reported instead of leaving the two out of
-			// step.
+			// step. A history step that failed leaves its stacks as they
+			// were, and a fresh navigation marks nothing.
 			m.setPending(msg.pane, "")
+			m.historyDir[msg.pane] = historyLoadNone
 			m.loadErr = msg.err
 			return m, nil
 		}
@@ -181,6 +183,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.loadErr = nil
 		m.setPending(msg.pane, "")
 		m.setListTruncated(msg.pane, msg.truncated)
+		oldPath := m.rawPath(msg.pane)
 		if msg.pane == 0 {
 			m.leftPath = msg.path
 			m.leftFiles = msg.files
@@ -198,6 +201,11 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.setScroll(1, 0)
 			}
 		}
+		// The new path is committed now, so this is the one place the pane's
+		// history moves: a fresh navigation records the directory it left and
+		// clears the forward stack, a back or forward step moves the stacks
+		// instead, and a reload of the same directory changes neither.
+		m.commitHistory(msg.pane, oldPath, msg.path, m.historyDir[msg.pane])
 		// Re-apply the pane's sort mode: ReadDir always arrives in name
 		// order, so a size mode would otherwise be lost on every reload.
 		m.applySort(msg.pane)
@@ -445,6 +453,19 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// No pane reload: opening a file must not disturb the listing or move
 		// the cursor.
 		return m, nil
+
+	case editorFinishedMsg:
+		if msg.err != nil {
+			m.opErr = fmt.Errorf("%s %s: %w", msg.tool, msg.command, msg.err)
+			m.opResult = ""
+			return m, nil
+		}
+		m.opErr = nil
+		m.opResult = msg.verb + " " + msg.name + " with " + msg.command
+		// The program may have changed the file or its directory while it had
+		// the terminal. Refresh the active pane and re-check the preview so
+		// the listing and the preview reflect what is on disk now.
+		return m, tea.Batch(m.refreshPaneCmd(m.activePane), m.updatePreview())
 
 	case fuzzyTickMsg:
 		// A tick outliving the walk it was animating must not restart the

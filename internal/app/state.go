@@ -117,9 +117,148 @@ func refreshNotice(dir string) string {
 // beginLoad records the path a pane is heading to and dispatches the load.
 // The path is not committed here: the result commits it, so a failed read
 // leaves the header naming the directory whose rows are still on screen.
+//
+// A normal load clears any history marker left on the pane: the receipt is
+// what decides whether the old directory is pushed onto the back stack.
 func (m *Model) beginLoad(pane int, path string) tea.Cmd {
+	m.historyDir[pane] = historyLoadNone
 	m.setPending(pane, path)
 	return loadDirCmd(pane, path)
+}
+
+// History stack limits and load kinds. A pane's back and forward stacks each
+// hold at most historyLimit directories, dropping the oldest to make room.
+// The load kind tells the dirLoadedMsg receipt whether a successful load is a
+// fresh navigation (record the old directory and clear the forward stack) or
+// a history step (move the stacks in the matching direction). It is reset on
+// every new load and on a failed one, so a failed history step leaves both
+// stacks exactly as they were.
+const historyLimit = 100
+
+const (
+	historyLoadNone = iota
+	historyLoadBack
+	historyLoadForward
+)
+
+func (m Model) backStack(pane int) []string {
+	if pane == 0 {
+		return m.leftBack
+	}
+	return m.rightBack
+}
+
+func (m *Model) setBackStack(pane int, stack []string) {
+	if pane == 0 {
+		m.leftBack = stack
+	} else {
+		m.rightBack = stack
+	}
+}
+
+func (m Model) forwardStack(pane int) []string {
+	if pane == 0 {
+		return m.leftForward
+	}
+	return m.rightForward
+}
+
+func (m *Model) setForwardStack(pane int, stack []string) {
+	if pane == 0 {
+		m.leftForward = stack
+	} else {
+		m.rightForward = stack
+	}
+}
+
+// pushHistory appends path and drops the oldest entries past historyLimit.
+// The result is a fresh slice so a pre-update model sharing the old backing
+// array is left untouched, as the crash recovery path expects.
+func pushHistory(stack []string, path string) []string {
+	if path == "" {
+		return stack
+	}
+	out := make([]string, 0, len(stack)+1)
+	out = append(out, stack...)
+	out = append(out, path)
+	if len(out) > historyLimit {
+		out = out[len(out)-historyLimit:]
+	}
+	return out
+}
+
+// popHistory removes the newest entry, returning it and the shortened stack.
+// An empty stack yields the empty string and itself.
+func popHistory(stack []string) (string, []string) {
+	if len(stack) == 0 {
+		return "", stack
+	}
+	return stack[len(stack)-1], stack[:len(stack)-1]
+}
+
+// beginHistoryLoad records that the pane is moving by one history step and
+// dispatches the load. The stacks move only when the listing commits, so a
+// directory that vanished while it sat in the stack does not consume the
+// entry.
+func (m *Model) beginHistoryLoad(pane int, path string, dir int) tea.Cmd {
+	m.historyDir[pane] = dir
+	m.setPending(pane, path)
+	return loadDirCmd(pane, path)
+}
+
+// historyBack moves the active pane to the directory it last left, keeping
+// the current one available for a forward step. An empty stack reports that
+// there is nowhere to go rather than raising an error.
+func (m Model) historyBack() (tea.Model, tea.Cmd) {
+	pane := m.activePane
+	back := m.backStack(pane)
+	if len(back) == 0 {
+		m.opResult = "no previous directory"
+		return m, nil
+	}
+	target := back[len(back)-1]
+	return m, m.beginHistoryLoad(pane, target, historyLoadBack)
+}
+
+// historyForward reverses a back step, moving to the directory that step
+// left behind. An empty stack reports that there is nowhere to go.
+func (m Model) historyForward() (tea.Model, tea.Cmd) {
+	pane := m.activePane
+	forward := m.forwardStack(pane)
+	if len(forward) == 0 {
+		m.opResult = "no next directory"
+		return m, nil
+	}
+	target := forward[len(forward)-1]
+	return m, m.beginHistoryLoad(pane, target, historyLoadForward)
+}
+
+// commitHistory updates a pane's history stacks once a new directory is
+// committed. old is the directory the pane showed before, path the one now on
+// screen, and dir the kind of load that produced the receipt. A load of the
+// same directory — a refresh, an operation reload, or a first load that lands
+// on the path the pane started in — is not a navigation and leaves the stacks
+// alone; only a successful load of a different directory moves them.
+//
+// Cursor position is not part of the history: going back returns to the
+// directory, not to the row that was selected when it was left.
+func (m *Model) commitHistory(pane int, old, path string, dir int) {
+	if old != "" && old != path {
+		switch dir {
+		case historyLoadBack:
+			_, back := popHistory(m.backStack(pane))
+			m.setBackStack(pane, back)
+			m.setForwardStack(pane, pushHistory(m.forwardStack(pane), old))
+		case historyLoadForward:
+			_, forward := popHistory(m.forwardStack(pane))
+			m.setForwardStack(pane, forward)
+			m.setBackStack(pane, pushHistory(m.backStack(pane), old))
+		default:
+			m.setBackStack(pane, pushHistory(m.backStack(pane), old))
+			m.setForwardStack(pane, nil)
+		}
+	}
+	m.historyDir[pane] = historyLoadNone
 }
 
 // reloadPaneCmd refreshes a pane without abandoning a navigation already in

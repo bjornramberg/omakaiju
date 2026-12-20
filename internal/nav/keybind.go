@@ -42,6 +42,12 @@ const (
 	ActionExtendMarkDown
 	ActionPreviewScrollUp
 	ActionPreviewScrollDown
+	ActionOpenEditor
+	ActionChangePermissions
+	ActionProperties
+	ActionBookmarks
+	ActionHistoryBack
+	ActionHistoryForward
 )
 
 // Section groups actions for the key-list overlay.
@@ -116,6 +122,12 @@ var Keybinds = []Keybind{
 	{"alt+down", ActionPreviewScrollDown, "scroll preview down", SectionPaneView},
 
 	// System
+	{"alt+left", ActionHistoryBack, "history back", SectionSystem},
+	{"alt+right", ActionHistoryForward, "history forward", SectionSystem},
+	{"alt+b", ActionBookmarks, "open bookmarks", SectionSystem},
+	{"alt+e", ActionOpenEditor, "open in editor", SectionSystem},
+	{"alt+m", ActionChangePermissions, "change permissions", SectionSystem},
+	{"alt+enter", ActionProperties, "show properties", SectionSystem},
 	{"q", ActionQuit, "quit", SectionSystem},
 	{"shift+q", ActionQuit, "quit", SectionSystem},
 	{"esc", ActionClear, "cancel / clear / back", SectionSystem},

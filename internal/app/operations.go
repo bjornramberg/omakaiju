@@ -531,6 +531,157 @@ func (m Model) startOpen(entry fs.Entry) (tea.Model, tea.Cmd) {
 	return m, openCmd(entry.Path, entry.Name)
 }
 
+// canOpenWith reports whether entry is something a terminal editor or pager
+// can be pointed at. Directories are navigated, not edited; a symlink is
+// allowed because its target is what the program will open. Devices, FIFOs and
+// sockets are refused for the same reason preview and copy refuse them: a
+// program reading them can block forever.
+func canOpenWith(entry fs.Entry) bool {
+	if entry.IsDir {
+		return false
+	}
+	return entry.Mode.IsRegular() || entry.IsLink
+}
+
+// startOpenEditor opens the cursor entry in the user's terminal editor.
+func (m Model) startOpenEditor() (tea.Model, tea.Cmd) {
+	return m.startInteractive("editor", "edited")
+}
+
+// startOpenPager opens the cursor entry in the user's terminal pager.
+func (m Model) startOpenPager() (tea.Model, tea.Cmd) {
+	return m.startInteractive("pager", "viewed")
+}
+
+// startInteractive is the shared body of Open in editor and Open in pager.
+// Resolution happens here, before the terminal is handed over, so a missing
+// editor or pager is reported in the bottom bar instead of surfacing as an
+// exec failure after the screen has already blanked.
+func (m Model) startInteractive(tool, verb string) (tea.Model, tea.Cmd) {
+	if m.refuseWhileLoading(m.activePane) {
+		return m, nil
+	}
+	article := "a"
+	if tool == "editor" {
+		article = "an"
+	}
+	if m.onParentRow(m.activePane) {
+		m.opResult = "the parent directory cannot be opened in " + article + " " + tool
+		return m, nil
+	}
+	files := m.visibleFiles(m.activePane)
+	cursor := m.rawCursor(m.activePane)
+	if cursor < 0 || cursor >= len(files) {
+		return m, nil
+	}
+	entry := files[cursor]
+	if !canOpenWith(entry) {
+		m.opResult = "only regular files can be opened in " + article + " " + tool
+		return m, nil
+	}
+
+	var (
+		name string
+		args []string
+		ok   bool
+	)
+	if tool == "editor" {
+		name, args, ok = fs.EditorCommand()
+		if !ok {
+			m.opErr = errors.New("no editor: set VISUAL or EDITOR, and neither vi nor nano is on PATH")
+			m.opResult = ""
+			return m, nil
+		}
+	} else {
+		name, args, ok = fs.PagerCommand()
+		if !ok {
+			m.opErr = errors.New("no pager: set PAGER, and neither less nor more is on PATH")
+			m.opResult = ""
+			return m, nil
+		}
+	}
+
+	m.opErr = nil
+	m.opResult = ""
+	return m, interactiveCmd(tool, verb, name, args, entry.Path, entry.Name)
+}
+
+// startProperties gathers the cursor entry's metadata and opens the modal
+// properties overlay. The snapshot is taken here so the panel does not stat
+// the path again on every frame.
+func (m Model) startProperties() (tea.Model, tea.Cmd) {
+	if m.refuseWhileLoading(m.activePane) {
+		return m, nil
+	}
+	if m.onParentRow(m.activePane) {
+		m.opResult = "the parent directory cannot be inspected"
+		return m, nil
+	}
+	files := m.visibleFiles(m.activePane)
+	cursor := m.rawCursor(m.activePane)
+	if cursor < 0 || cursor >= len(files) {
+		return m, nil
+	}
+	props, err := fs.Properties(files[cursor].Path)
+	if err != nil {
+		m.opErr = err
+		m.opResult = ""
+		return m, nil
+	}
+	m.opErr = nil
+	m.opResult = ""
+	m.properties = props
+	m.propertiesActive = true
+	return m, nil
+}
+
+// startChangePermissions opens the permissions prompt on the cursor entry, or
+// on the marked set when the cursor is one of the marked entries, the same
+// target rule the delete prompt uses.
+func (m Model) startChangePermissions() (tea.Model, tea.Cmd) {
+	if m.refuseWhileLoading(m.activePane) {
+		return m, nil
+	}
+	if m.onParentRow(m.activePane) {
+		m.opResult = "the parent directory cannot be changed"
+		return m, nil
+	}
+	files := m.visibleFiles(m.activePane)
+	cursor := m.rawCursor(m.activePane)
+	if cursor < 0 || cursor >= len(files) {
+		return m, nil
+	}
+	entry := files[cursor]
+	m.chmodTargets = m.deleteTargetsFor(entry)
+	m.mode = inputChmod
+	m.inputBuf = fs.OctalMode(entry.Mode)
+	return m, nil
+}
+
+// startCreateSymlink opens the symlink prompt on the cursor entry. The link is
+// created in the entry's own directory, with a default name beside it; the
+// prompt edits the basename and the target is the entry's absolute path, so
+// the link keeps working from wherever it is moved.
+func (m Model) startCreateSymlink() (tea.Model, tea.Cmd) {
+	if m.refuseWhileLoading(m.activePane) {
+		return m, nil
+	}
+	if m.onParentRow(m.activePane) {
+		m.opResult = "the parent directory cannot be linked"
+		return m, nil
+	}
+	files := m.visibleFiles(m.activePane)
+	cursor := m.rawCursor(m.activePane)
+	if cursor < 0 || cursor >= len(files) {
+		return m, nil
+	}
+	entry := files[cursor]
+	m.symlinkTarget = entry.Path
+	m.mode = inputSymlink
+	m.inputBuf = entry.Name + ".link"
+	return m, nil
+}
+
 // startRename opens the rename prompt on the entry under the cursor.
 //
 // The ".." row is refused here rather than in the caller: it is the way up,

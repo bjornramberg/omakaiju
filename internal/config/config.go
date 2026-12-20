@@ -28,12 +28,22 @@ type Config struct {
 	// shows everything the directory holds; OMAKAIJU_HIDE_DOTFILES=1 turns
 	// it on, and alt+h toggles it for the session.
 	HideDotfiles bool
+	// Bookmarks are the saved directories the bookmarks overlay starts with,
+	// read from OMAKAIJU_BOOKMARKS. The overlay adds $HOME as "home" and
+	// lets the session add or remove entries without touching this list.
+	Bookmarks []Bookmark
 	// ThemeWatchDirs are the directories to watch for palette changes. A theme
 	// switch swaps a symlink rather than rewriting the file, so both the
 	// resolved theme directory and its parent are watched.
 	ThemeWatchDirs []string
 	// OmarchyStateDir is the root whose changes signal a theme switch.
 	OmarchyStateDir string
+}
+
+// Bookmark is one saved directory in the bookmarks overlay.
+type Bookmark struct {
+	Label string
+	Path  string
 }
 
 func Load() (Config, error) {
@@ -65,6 +75,7 @@ func Load() (Config, error) {
 		NoIcons:         iconsDisabled(),
 		Mouse:           !mouseDisabled(),
 		HideDotfiles:    hideDotfilesEnabled(),
+		Bookmarks:       bookmarksFromEnv(),
 	}
 	cfg.ThemeWatchDirs = watchDirs(home, colorsFile)
 	return cfg, nil
@@ -148,6 +159,48 @@ func hideDotfilesEnabled() bool {
 		return true
 	}
 	return on
+}
+
+// bookmarksEnv is the environment variable that seeds the bookmarks overlay.
+// Entries are separated by ':' and each is either "label=/absolute/path" or
+// a bare "/absolute/path" whose label is the path's base name. Entries that
+// are empty or name a relative path are skipped silently: the overlay's
+// hint that paths must be absolute would be wrong to replace with an error
+// at startup, and a typo in a shell profile should not stop the app loading.
+const bookmarksEnv = "OMAKAIJU_BOOKMARKS"
+
+// bookmarksFromEnv parses OMAKAIJU_BOOKMARKS into the overlay's starting
+// list. A bare path is recognised by its leading separator, so '=' inside an
+// absolute path is kept as part of the path rather than read as a label
+// separator.
+func bookmarksFromEnv() []Bookmark {
+	raw := strings.TrimSpace(os.Getenv(bookmarksEnv))
+	if raw == "" {
+		return nil
+	}
+	var bookmarks []Bookmark
+	for _, entry := range strings.Split(raw, ":") {
+		if entry == "" {
+			continue
+		}
+		label := ""
+		path := entry
+		if !filepath.IsAbs(entry) {
+			if i := strings.Index(entry, "="); i >= 0 {
+				label = entry[:i]
+				path = entry[i+1:]
+			}
+		}
+		if path == "" || !filepath.IsAbs(path) {
+			continue
+		}
+		path = filepath.Clean(path)
+		if label == "" {
+			label = filepath.Base(path)
+		}
+		bookmarks = append(bookmarks, Bookmark{Label: label, Path: path})
+	}
+	return bookmarks
 }
 
 // watchDirs returns the directories whose contents can signal a palette change.

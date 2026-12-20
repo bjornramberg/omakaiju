@@ -86,6 +86,29 @@ func (m Model) View() (v tea.View) {
 // preview off with Shift+I.
 const previewSuppressedNote = "preview hidden: terminal too narrow"
 
+// symlinkPromptLabel renders the symlink prompt's label with the entry's
+// directory, trimming the directory from the left when it would crowd out the
+// editable name. The proposed path is the directory shown here plus the
+// basename in the prompt's input.
+func symlinkPromptLabel(width int, target string) string {
+	dir := filepath.Dir(target)
+	label := "symlink in " + dir
+	if width <= 0 {
+		return label
+	}
+	// The bar has four cells of padding, and the input needs room for the
+	// name being typed.
+	budget := width - 4 - 12
+	if budget < 10 {
+		budget = 10
+	}
+	if ui.DisplayWidth(label) <= budget {
+		return label
+	}
+	prefix := "symlink in "
+	return prefix + ui.TrimPathLeft(dir, budget-ui.DisplayWidth(prefix))
+}
+
 // paneViews builds the two file panes the frame draws. It is the single source
 // of the per-pane state: whether a pane has a filter or a status row decides
 // how many rows the listing gets, and that decides which entry sits under the
@@ -233,6 +256,12 @@ func (m Model) view() tea.View {
 	case inputGoto:
 		bottomBar.Prompt = "goto"
 		bottomBar.PromptInput = m.inputBuf
+	case inputChmod:
+		bottomBar.Prompt = "permissions"
+		bottomBar.PromptInput = m.inputBuf
+	case inputSymlink:
+		bottomBar.Prompt = symlinkPromptLabel(m.width, m.symlinkTarget)
+		bottomBar.PromptInput = m.inputBuf
 	default:
 		if m.copier != nil {
 			progress := ui.NewProgress(m.copier, m.theme)
@@ -328,6 +357,14 @@ func (m Model) view() tea.View {
 
 	if m.trashActive {
 		view = ui.OverlayCentered(view, m.renderTrashOverlay(), m.width)
+	}
+
+	if m.propertiesActive {
+		view = ui.OverlayCentered(view, m.renderPropertiesOverlay(), m.width)
+	}
+
+	if m.bookmarksActive {
+		view = ui.OverlayCentered(view, m.renderBookmarksOverlay(), m.width)
 	}
 
 	// The context menu is drawn last, over every other panel: it is the thing

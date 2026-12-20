@@ -124,6 +124,14 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleTrashOverlayKeys(msg)
 	}
 
+	if m.propertiesActive {
+		return m.handlePropertiesKeys(msg)
+	}
+
+	if m.bookmarksActive {
+		return m.handleBookmarksKeys(msg)
+	}
+
 	if m.mode != inputNone {
 		return m.handleInputKeys(msg)
 	}
@@ -206,6 +214,12 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case nav.ActionHomeDir:
 		return m.gotoHomeDir()
+	case nav.ActionBookmarks:
+		return m.openBookmarks()
+	case nav.ActionHistoryBack:
+		return m.historyBack()
+	case nav.ActionHistoryForward:
+		return m.historyForward()
 	case nav.ActionEnter:
 		return m.openCursorEntry()
 	case nav.ActionRefresh:
@@ -274,6 +288,12 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleDelete()
 	case nav.ActionOpenTrash:
 		return m.openTrash()
+	case nav.ActionOpenEditor:
+		return m.startOpenEditor()
+	case nav.ActionChangePermissions:
+		return m.startChangePermissions()
+	case nav.ActionProperties:
+		return m.startProperties()
 	case nav.ActionTogglePreview:
 		m.previewHidden = !m.previewHidden
 		// Turning the preview off means cursor moves stop reading files for

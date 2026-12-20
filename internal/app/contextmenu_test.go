@@ -61,7 +61,11 @@ func TestContextMenuRightClickOnFileRow(t *testing.T) {
 		t.Errorf("leftCursor = %d, want 2", got.leftCursor)
 	}
 
-	want := []string{"Open", "Rename", "──", "Copy", "Mark", "──", "Delete"}
+	want := []string{
+		"Open", "Rename", "──",
+		"Open in editor", "Open in pager", "Change permissions…", "Create symlink…", "Properties",
+		"──", "Copy", "Mark", "──", "Delete",
+	}
 	if labels := menuLabels(got.menu.items); !slices.Equal(labels, want) {
 		t.Errorf("menu items = %v, want %v", labels, want)
 	}
@@ -507,7 +511,7 @@ func TestContextMenuActionsDoWhatTheySay(t *testing.T) {
 	}{
 		{
 			name:  "copy",
-			downs: 2, // Open, Rename, [separator], Copy
+			downs: 7, // Open, Rename, [sep], editor, pager, perms, symlink, Properties, [sep], Copy
 			check: func(t *testing.T, m Model) {
 				if !m.clipboardOn {
 					t.Fatal("copy did not arm the clipboard")
@@ -519,7 +523,7 @@ func TestContextMenuActionsDoWhatTheySay(t *testing.T) {
 		},
 		{
 			name:  "mark",
-			downs: 3, // ... Mark
+			downs: 8, // ... Mark
 			check: func(t *testing.T, m Model) {
 				entry := m.visibleFiles(0)[2]
 				if _, marked := m.marked[entry.Path]; !marked {
@@ -529,7 +533,7 @@ func TestContextMenuActionsDoWhatTheySay(t *testing.T) {
 		},
 		{
 			name:  "delete",
-			downs: 4, // ... [separator], Delete
+			downs: 9, // ... [separator], Delete
 			check: func(t *testing.T, m Model) {
 				if !m.confirmDelete {
 					t.Fatal("delete did not open the confirmation")
@@ -562,16 +566,28 @@ func TestContextMenuMarkLabelFollowsTheMarkedSet(t *testing.T) {
 	m, _ := mouseFixture(t, 8)
 	m = updateModel(t, m, shiftKey('m')) // mark the entry under the cursor
 
-	got := openFileMenu(t, m, 0)
-	if label := got.menu.items[4].label; label != "Unmark" {
+	markLabel := func(m Model) string {
+		t.Helper()
+		got := openFileMenu(t, m, 0)
+		for _, it := range got.menu.items {
+			if it.action == actionMark {
+				return it.label
+			}
+		}
+		t.Fatal("the entry menu has no mark item")
+		return ""
+	}
+
+	if label := markLabel(m); label != "Unmark" {
 		t.Errorf("item label = %q, want %q for a marked entry", label, "Unmark")
 	}
 
 	// Unmarking it puts the old label back.
-	got = updateModel(t, got, arrow(tea.KeyEscape))
-	got = updateModel(t, got, shiftKey('m'))
-	got = openFileMenu(t, got, 0)
-	if label := got.menu.items[4].label; label != "Mark" {
+	updated, _ := m.Update(arrow(tea.KeyEscape))
+	m = updated.(Model)
+	updated, _ = m.Update(shiftKey('m'))
+	m = updated.(Model)
+	if label := markLabel(m); label != "Mark" {
 		t.Errorf("item label = %q, want %q for an unmarked entry", label, "Mark")
 	}
 }

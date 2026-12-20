@@ -29,7 +29,7 @@ const doubleClickWindow = 500 * time.Millisecond
 // this gate.
 func (m Model) modalActive() bool {
 	return m.confirmEmptyTrash || m.confirmPermanentDelete || m.confirmDelete || m.confirmPaste ||
-		m.fuzzyActive || m.keyListActive || m.trashActive || m.mode != inputNone
+		m.fuzzyActive || m.keyListActive || m.trashActive || m.propertiesActive || m.bookmarksActive || m.mode != inputNone
 }
 
 // mouseMode is the reporting mode for the next frame. It is MouseModeNone

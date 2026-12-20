@@ -111,10 +111,10 @@ func (m *Model) moveTrashCursor(step int) {
 	m.trashCursor = cursor
 }
 
-// trashBoxWidth matches the fuzzy finder and key list on wide terminals and
+// overlayBoxWidth matches the fuzzy finder and key list on wide terminals and
 // widens to the full terminal at the minimum width so the destructive
 // question and its answers stay readable.
-func (m Model) trashBoxWidth() int {
+func (m Model) overlayBoxWidth() int {
 	w := m.width - 8
 	if w > 100 {
 		w = 100
@@ -131,11 +131,11 @@ func (m Model) trashBoxWidth() int {
 	return w
 }
 
-// trashContentWidth is the space inside the border and one cell of horizontal
+// overlayContentWidth is the space inside the border and one cell of horizontal
 // padding. It is the width every row is truncated to so lipgloss never wraps
 // a row onto a second line.
-func (m Model) trashContentWidth() int {
-	w := m.trashBoxWidth() - 2 /*border*/ - 2 /*padding*/
+func (m Model) overlayContentWidth() int {
+	w := m.overlayBoxWidth() - 2 /*border*/ - 2 /*padding*/
 	if w < 1 {
 		w = 1
 	}
@@ -190,8 +190,8 @@ func (m Model) trashEntriesWindow() (start, end int, above, below bool) {
 // app state; it reuses the theme's panel style and the ui truncation helpers.
 func (m Model) renderTrashOverlay() string {
 	style := m.theme.PreviewPanelFocused().Padding(1, 1)
-	width := m.trashBoxWidth()
-	contentWidth := m.trashContentWidth()
+	width := m.overlayBoxWidth()
+	contentWidth := m.overlayContentWidth()
 
 	header := m.theme.AccentText().Bold(true).Render(" trash ")
 	lines := []string{header, ""}

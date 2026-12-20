@@ -55,6 +55,19 @@ type Model struct {
 	// leave" heading for the parent of the directory just entered.
 	leftPending  string
 	rightPending string
+	// leftBack/leftForward and rightBack/rightForward are the per-pane
+	// directory history stacks: directories left behind, and directories a
+	// back step can return to. They live for the session only and each is
+	// capped at historyLimit entries, dropping the oldest.
+	leftBack     []string
+	leftForward  []string
+	rightBack    []string
+	rightForward []string
+	// historyDir records what kind of load is in flight for a pane (see the
+	// historyDir* constants). A normal load records the directory it replaces
+	// when its listing commits; a back or forward load moves the stacks
+	// instead, so history navigation never records itself again.
+	historyDir [2]int
 	// loadErr reports a directory-listing failure. It is deliberately
 	// separate from opErr: a pane reload must never erase the outcome of a
 	// file operation, and an operation must not erase a listing error. It
@@ -117,6 +130,23 @@ type Model struct {
 	// from the overlay: the first Shift+E opens the question, the second
 	// confirms it, and Enter/Esc cancels.
 	trashConfirmEmpty bool
+
+	// propertiesActive pins the properties overlay open; it is modal like
+	// the other overlays and closes on esc, enter or q. properties holds the
+	// snapshot gathered when the overlay opened, so the panel keeps showing
+	// what was inspected rather than re-statting on every frame.
+	propertiesActive bool
+	properties       fs.PropertyInfo
+
+	// bookmarksActive pins the bookmarks overlay open; it is modal like the
+	// other overlays. bookmarks holds this session's bookmarks, copied from
+	// config.Bookmarks and changed by the overlay's add and delete keys
+	// without touching the config. homeBookmarkHidden records that the
+	// derived home entry was deleted for this session.
+	bookmarksActive    bool
+	bookmarks          []config.Bookmark
+	bookmarksCursor    int
+	homeBookmarkHidden bool
 
 	opResult string
 
@@ -279,6 +309,12 @@ type Model struct {
 	mode         inputMode
 	inputBuf     string
 	renameTarget string
+	// chmodTargets are the entries the permissions prompt will change, taken
+	// when the prompt opens so the marked-set rule is settled once.
+	chmodTargets []fs.Entry
+	// symlinkTarget is the path of the entry the Create symlink prompt will
+	// point the new link at; the new link is created beside it.
+	symlinkTarget string
 
 	// crash holds the session's panic history. It is a pointer because Model
 	// is copied by value on every update, and a crash recorded during a
@@ -388,6 +424,7 @@ func NewModel(cfg config.Config, opts ...Option) Model {
 		leftCursor:    0,
 		rightCursor:   0,
 		hideDotfiles:  cfg.HideDotfiles,
+		bookmarks:     append([]config.Bookmark(nil), cfg.Bookmarks...),
 		crash:         &crashState{},
 		previewRender: &previewRenderCache{},
 		startedAt:     time.Now(),
