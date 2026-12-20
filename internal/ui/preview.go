@@ -87,6 +87,15 @@ func (p Preview) panel(content string) string {
 // what it is given, and the reading and the colouring happen in the
 // background where a slow disk cannot stall the cursor.
 func (p Preview) RenderContent(c Content) string {
+	return p.RenderContentScrolled(c, 0)
+}
+
+// RenderContentScrolled is RenderContent with a first-line offset for a text
+// preview. The offset is clamped here so a caller can hand over whatever the
+// model holds even after the content shrank: scrolling past the end shows the
+// last full page rather than a blank panel. Non-text content does not scroll,
+// so the offset is ignored for every other kind.
+func (p Preview) RenderContentScrolled(c Content, offset int) string {
 	switch c.Kind {
 	case KindEmpty:
 		return p.panel(p.Theme.StatusText().Render("no file selected"))
@@ -95,7 +104,7 @@ func (p Preview) RenderContent(c Content) string {
 	case KindError:
 		return p.RenderError(c.Err)
 	case KindText:
-		return p.renderText(c.Text, c.Highlighted, c.TextTruncated)
+		return p.renderText(c.Text, c.Highlighted, c.TextTruncated, offset)
 	case KindBinary:
 		return p.renderBinaryContent(c)
 	case KindImage:
@@ -155,22 +164,57 @@ func (p Preview) renderMetadataContent(c Content) string {
 	return p.panel(header + "\n\n" + size + "\n" + perms + "\n" + modTime)
 }
 
+// previewBodyRows is how many body lines fit in a preview panel of this
+// height: the frame, the header, the blank line under it, the blank line above
+// the footer and the footer itself take eight rows.
+func previewBodyRows(height int) int {
+	n := height - 8
+	if n < 1 {
+		n = 1
+	}
+	return n
+}
+
+// PreviewMaxScroll is the largest first-line offset that still shows a full
+// page of c in a panel of height rows. Non-text content does not scroll, and
+// content that fits returns zero.
+//
+// The app uses it to clamp its scroll state without duplicating the panel's
+// height arithmetic; the renderer clamps again so a stale offset can never
+// draw an empty panel.
+func PreviewMaxScroll(c Content, height int) int {
+	if c.Kind != KindText {
+		return 0
+	}
+	total := len(c.Highlighted)
+	if total == 0 {
+		total = len(c.Text)
+	}
+	if max := total - previewBodyRows(height); max > 0 {
+		return max
+	}
+	return 0
+}
+
 // RenderText renders pre-highlighted content. lines carries the raw source for
 // counting and highlighted carries the colourised text; when highlighted is
 // empty the raw lines are shown unhighlighted.
 func (p Preview) RenderText(lines, highlighted []string) string {
-	return p.renderText(lines, highlighted, false)
+	return p.RenderTextScrolled(lines, highlighted, 0)
+}
+
+// RenderTextScrolled is RenderText starting at the given first-line offset,
+// clamped to the last page when the offset is past the end.
+func (p Preview) RenderTextScrolled(lines, highlighted []string, offset int) string {
+	return p.renderText(lines, highlighted, false, offset)
 }
 
 // renderText is RenderText with the option to say the preview stopped at its
 // load cap. The cap is applied away from the render path; the panel only
-// reports it.
-func (p Preview) renderText(lines, highlighted []string, truncated bool) string {
-	chrome := 8
-	maxVisible := p.Height - chrome
-	if maxVisible < 1 {
-		maxVisible = 1
-	}
+// reports it. The offset is clamped here so scrolling never shows past the end
+// of what was loaded.
+func (p Preview) renderText(lines, highlighted []string, truncated bool, offset int) string {
+	maxVisible := previewBodyRows(p.Height)
 
 	body := highlighted
 	if len(body) == 0 {
@@ -182,8 +226,24 @@ func (p Preview) renderText(lines, highlighted []string, truncated bool) string 
 	}
 
 	totalLines := len(body)
-	if len(body) > maxVisible {
-		body = body[:maxVisible]
+	maxOffset := totalLines - maxVisible
+	if maxOffset < 0 {
+		maxOffset = 0
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > maxOffset {
+		offset = maxOffset
+	}
+	end := offset + maxVisible
+	if end > totalLines {
+		end = totalLines
+	}
+	if offset < end {
+		body = body[offset:end]
+	} else {
+		body = nil
 	}
 	// Clip before joining: the panel has no MaxWidth of its own on the text
 	// body, so an over-long line would wrap and bleed into the next pane.
@@ -194,16 +254,20 @@ func (p Preview) renderText(lines, highlighted []string, truncated bool) string 
 	// from Chroma are not overridden.
 	content := strings.Join(body, "\n")
 
+	scrollable := totalLines > maxVisible
+	first, last := offset+1, offset+len(body)
 	var footer string
 	switch {
-	case truncated && totalLines > maxVisible:
-		footer = fmt.Sprintf("... (%d more lines, file cut short)", totalLines-maxVisible)
+	case scrollable && truncated:
+		// The loaded lines are a prefix of a longer file, so the total is a
+		// floor and the "+" says the page count is not the file's end.
+		footer = fmt.Sprintf("lines %d-%d of %d+ (file cut short)", first, last, totalLines)
+	case scrollable:
+		footer = fmt.Sprintf("lines %d-%d of %d", first, last, totalLines)
 	case truncated:
 		// The loader stopped at its byte or line cap, so even the lines it
 		// did read are not the whole file.
 		footer = "file cut short (preview limit)"
-	case totalLines > maxVisible:
-		footer = fmt.Sprintf("... (%d more lines)", totalLines-maxVisible)
 	default:
 		footer = fmt.Sprintf("%d lines", totalLines)
 	}

@@ -37,16 +37,18 @@ The mouse works, and it is on by default:
   file is opened with the desktop handler, and the `..` row goes to the
   directory above.
 * **Wheel** over a pane scrolls it three rows a notch, and never moves the
-  focus away from the pane you are working in.
+  focus away from the pane you are working in. Over the preview it scrolls the
+  preview's text instead, without moving the listing or changing focus.
 * **Drag** a row onto the other pane to move that entry into the directory the
   other pane shows. Hold **Ctrl** (or **Alt**) while dropping to copy it
   instead. The target pane tints its header while the pointer is over it, and
   says whether the drop would move or copy. A press and release that never
   leaves the pane is just a click, and the `..` row cannot be dragged.
 * **Right click** a row for the menu of what can be done with it: open,
-  rename, copy, mark and delete. The menu opens under the pointer, follows it
-  as it moves, and answers to the arrow keys as well — `Enter` runs the
-  highlighted action and `Esc` closes it.
+  rename, copy, mark and delete, plus Open in editor, Open in pager, Change
+  permissions, Create symlink and Properties. The menu opens under the pointer,
+  follows it as it moves, and answers to the arrow keys as well — `Enter` runs
+  the highlighted action and `Esc` closes it.
 
 Each pane shows a `..` row above its listing — the way back to the directory
 above — except at the filesystem root, where there is none. It is a real
@@ -62,6 +64,92 @@ A terminal in mouse-reporting mode stops doing its own drag-to-select, and
 the preview pane is exactly the text people want to copy. `OMAKAIJU_NO_MOUSE=1`
 gives the pointer back to the terminal; `OMAKAIJU_MOUSE=0` does the same for
 shells carrying the older name.
+
+### Preview scrolling
+
+A text preview longer than its panel can be scrolled with `alt+up` and
+`alt+down`, or with the wheel over the preview. The footer names the page on
+screen (`lines 1-16 of 60`); a file cut short by the preview limit is marked
+`lines 1-16 of 60+ (file cut short)`. Scrolling stops at the last full page,
+and moving to another file starts the preview at the top again.
+
+### Editor, pager, properties and links
+
+`alt+e` opens the entry under the cursor in a terminal editor. The editor is
+resolved from `$VISUAL`, then `$EDITOR`, then `vi`, then `nano` on `PATH`.
+"Open in pager" is in the right-click menu only (no key by default); the pager
+is resolved from `$PAGER`, then `less`, then `more`. Both split their command
+settings on whitespace, so quoted arguments are not supported. When the editor
+or pager exits, the active pane is reloaded and the preview is refreshed.
+
+`alt+m` asks for 3 or 4 octal permission digits, prefilled with the cursor
+entry's current mode (for example `644`). If the cursor entry is marked, the
+change applies to the marked entries in the pane. Changing the mode of a
+symlink is refused; change its target instead.
+
+`alt+enter` opens a properties overlay with the entry's type, size, mode,
+owner and group, inode, device, link count and times; a symlink also shows its
+target and a directory shows its entry count. `Esc`, `Enter` or `q` closes it.
+The overlay shows a snapshot from when it opened and clips at the minimum
+terminal height instead of scrolling.
+
+"Create symlink…" in the right-click menu creates a link in the entry's
+directory, defaulting the name to `<entry>.link`. The target is the entry's
+absolute path, so the link stays valid if moved. Existing names are never
+replaced.
+
+### Hidden files
+
+Entries whose names begin with a dot are shown by default. `OMAKAIJU_HIDE_DOTFILES=1`
+starts with them hidden, and `alt+h` toggles them on and off for the session.
+Hiding is view-only: the filter composes with it, and hidden entries come back
+when the toggle is pressed again.
+
+### Bookmarks
+
+`alt+b` opens the bookmarks overlay. It lists `home` first, followed by the
+directories in `OMAKAIJU_BOOKMARKS` and any added during the session. Entries
+in the environment variable are separated by `:` and each is either
+`label=/absolute/path` or a bare `/absolute/path`, whose label is the path's
+base name:
+
+```bash
+export OMAKAIJU_BOOKMARKS="projects=/home/me/projects:/srv/data"
+```
+
+Paths must be absolute; empty entries and relative paths are skipped silently.
+Inside the overlay, `up`/`down` (and `pgup`/`pgdown`/`home`/`end`) move, `a`
+adds the active pane's current directory as a bookmark named after its base
+directory without asking, `d` removes the selected bookmark for this session
+(home and environment entries included), and `Enter` jumps the active pane to
+the selected directory. `Esc`/`q` closes the overlay. Adding and removing
+bookmarks never changes `OMAKAIJU_BOOKMARKS` or the configuration; they last
+only until the session ends. Jumping to a directory that has disappeared closes
+the overlay and reports the error.
+
+### Directory history
+
+Each pane remembers where it has been. `alt+left` returns to the previous
+directory in the active pane and `alt+right` moves forward again; each
+direction keeps up to 100 directories, dropping the oldest. A fresh navigation
+clears the forward stack, reloading the same directory does not add an entry,
+and a failed load leaves the history untouched. History is per pane and lasts
+for the session only. Returning to a directory starts at the top of its
+listing; the cursor row from the earlier visit is not restored.
+
+### Starting directory and return path
+
+`omakaiju [directory]` opens the first positional argument in the active pane;
+the other pane stays in the current working directory. The directory must exist
+and be a directory, or omakaiju reports the error and exits before starting the
+TUI.
+
+With `OMAKAIJU_PRINT_DIR_ON_EXIT=1`, a normal quit prints the active pane's
+final directory path alone on stdout. That makes it usable from a shell:
+
+```bash
+cd "$(OMAKAIJU_PRINT_DIR_ON_EXIT=1 omakaiju)"
+```
 
 ---
 

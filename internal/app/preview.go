@@ -76,10 +76,12 @@ func (m *Model) updatePreview() tea.Cmd {
 
 	// Another file is a new preview. Moving the version on makes any load
 	// still running for the previous preview stale: its colours and contents
-	// were gathered for a screen that no longer exists.
+	// were gathered for a screen that no longer exists. The reading position
+	// belongs to the file being left, so the new preview starts at the top.
 	if path != m.previewPath {
 		m.cancelPreview()
 		m.previewPath = path
+		m.previewScroll = 0
 		m.previewStamp = ""
 		m.previewContent = ui.Content{}
 		m.previewCachePath = ""
@@ -133,6 +135,72 @@ func (m *Model) updatePreview() tea.Cmd {
 	// Start the load now; if the file's stamp still matches the cached stamp
 	// the command returns it without reading or highlighting again.
 	return m.startPreviewLoad(path)
+}
+
+// previewScrollRows is how many lines one preview scroll step moves. It uses
+// the same three-line notch as the wheel's listing scroll so the keyboard and
+// the wheel feel alike.
+const previewScrollRows = wheelRows
+
+// previewMaxScroll is the largest first-line offset the current preview can
+// be scrolled to. Only a loaded text preview in a drawn panel scrolls; every
+// other preview returns zero so the offset cannot run away on metadata or
+// while a load is still arriving.
+func (m Model) previewMaxScroll() int {
+	if !m.previewDrawn() || m.previewPath == "" || m.previewCachePath != m.previewPath {
+		return 0
+	}
+	return ui.PreviewMaxScroll(m.previewContent, m.layout().PreviewHeight())
+}
+
+// clampedPreviewScroll is the offset to draw with, clamped against the current
+// content and panel height without changing the stored state. View uses it so
+// a resized or shrunk preview never draws a blank page; scrollPreview and the
+// receipt settle the stored value.
+func (m Model) clampedPreviewScroll() int {
+	offset := m.previewScroll
+	if offset < 0 {
+		offset = 0
+	}
+	if max := m.previewMaxScroll(); offset > max {
+		offset = max
+	}
+	return offset
+}
+
+// clampPreviewScroll settles the stored offset after the content or geometry
+// changed. A preview that is not drawn keeps its place so toggling or
+// resizing it back does not lose the reading position.
+func (m *Model) clampPreviewScroll() {
+	if m.previewScroll < 0 {
+		m.previewScroll = 0
+	}
+	if !m.previewDrawn() {
+		return
+	}
+	if max := m.previewMaxScroll(); m.previewScroll > max {
+		m.previewScroll = max
+	}
+}
+
+// scrollPreview moves the text preview by delta lines, clamped so the last
+// page always fills the panel and scrolling past either end stays put.
+func (m *Model) scrollPreview(delta int) {
+	if !m.previewDrawn() {
+		return
+	}
+	max := m.previewMaxScroll()
+	if max == 0 {
+		m.previewScroll = 0
+		return
+	}
+	m.previewScroll += delta
+	if m.previewScroll < 0 {
+		m.previewScroll = 0
+	}
+	if m.previewScroll > max {
+		m.previewScroll = max
+	}
 }
 
 // startPreviewLoad dispatches the load for path and cancels the one in flight.

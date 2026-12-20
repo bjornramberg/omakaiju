@@ -18,6 +18,9 @@ by design; see the Debug pane section in [Architecture](architecture.md).
 | `home` | First entry |
 | `end` | Last entry |
 | `Shift+Home` | Home folder |
+| `alt+left` | History back (previous directory in this pane) |
+| `alt+right` | History forward (reverse a back step) |
+| `alt+b` | Open bookmarks overlay |
 
 ### Jump (Space + letter)
 | Key | Action |
@@ -40,18 +43,24 @@ by design; see the Debug pane section in [Architecture](architecture.md).
 | `Shift+N` | Add directory |
 | `Shift+R` | Rename entry under cursor |
 | `Shift+T` | Open the trash overlay (restore or empty from it) |
+| `alt+e` | Open in editor (`$VISUAL`, then `$EDITOR`, then `vi`, then `nano`) |
+| `alt+m` | Change permissions on the entry under the cursor, or on the marked entries (prompt takes 3 or 4 octal digits) |
+| `alt+enter` | Show properties overlay for the entry under the cursor (`Esc`/`Enter`/`q` closes) |
 
 ### Pane / View (Shift + key)
 | Key | Action |
 |-----|--------|
 | `Shift+S` | Stack file panes vertically / restore side by side |
-| `Shift+O` | Cycle sort order: name → size↓ → size↑ → name (dirs stay first) |
+| `Shift+O` | Cycle sort order: name → size↓ → size↑ → date↓ → kind → name (dirs stay first) |
 | `Shift+I` | Toggle preview |
+| `alt+h` | Toggle hidden files (dotfiles) |
 | `Shift+P` | Fuzzy find (type to search, arrows or ctrl+j/k move, enter jumps). `Enter` selects the result; `Esc` exits |
 | `Shift+F` | Filter pane (per-pane, arrows keep the prompt open) |
 | `Shift+G` | Goto path |
 | `Shift+E` | Refresh active pane |
 | `Shift+K` | Key list overlay: search across keys and descriptions, arrow keys to browse, closes with `Esc`/`Shift+K` |
+| `alt+up` | Scroll preview up |
+| `alt+down` | Scroll preview down |
 
 ### System
 | Key | Action |
@@ -69,7 +78,16 @@ leaves the cursor on it. The trash overlay (`Shift+T`) lists the home trash:
 arrows (and `pgup`/`pgdown`/`home`/`end`) move, `r` restores the selected
 entry, `Shift+E` twice empties the trash (the first press arms the question,
 `Enter`/`Esc` cancels), and `Esc`/`q` closes it. Restoring an entry with no
-origin record is refused.
+origin record is refused. The bookmarks overlay (`alt+b`) lists `home` first,
+then entries from `OMAKAIJU_BOOKMARKS` and any added this session: arrows (and
+`pgup`/`pgdown`/`home`/`end`) move, `a` adds the active pane's directory, `d`
+removes the selected entry for the session, `Enter` jumps the active pane to
+it, and `Esc`/`q` closes the panel.
+
+Directory history is per pane: `alt+left` goes back and `alt+right` goes
+forward, with up to 100 entries in each direction. History lives for the
+session, and returning to a directory starts at the top of its listing rather
+than restoring the cursor row.
 
 Long copies show a progress bar; `Esc` cancels and removes only the partial
 file. A move that has to cross a filesystem — onto a share, say — is a copy
@@ -89,3 +107,11 @@ Deleting permanently is always two steps. The first key opens a question that
 names what will go — a file, or a folder and everything in it — and only a
 second confirmation deletes it. `Enter` is the safe answer on every
 confirmation.
+
+Opening in an editor and opening in a pager are also available from the
+right-click menu, along with Change permissions, Create symlink and Properties.
+Open in pager is menu-only and has no default key because terminals do not
+reliably distinguish `Alt+Shift+P`. The editor and pager commands are split on
+whitespace, so a command with quoted arguments cannot be expressed. The
+properties overlay is a snapshot taken when it opens; at the minimum terminal
+height its longest output is clipped rather than scrolled.

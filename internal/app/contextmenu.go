@@ -30,6 +30,11 @@ const (
 	actionSort
 	actionRefresh
 	actionGoToParent
+	actionOpenEditor
+	actionOpenPager
+	actionChangePermissions
+	actionCreateSymlink
+	actionProperties
 )
 
 // menuItem is one row of a context menu: what it says and what it does.
@@ -201,15 +206,30 @@ func (m Model) menuItems(c *contextMenu) []menuItem {
 			if _, marked := m.marked[entry.Path]; marked {
 				markLabel = "Unmark"
 			}
-			return []menuItem{
+			items := []menuItem{
 				{label: "Open", action: actionOpen},
 				{label: "Rename", action: actionRename},
 				{separator: true},
-				{label: "Copy", action: actionCopy},
-				{label: markLabel, action: actionMark},
-				{separator: true},
-				{label: "Delete", action: actionDelete},
 			}
+			// Editor and pager act on file contents, so a directory's menu
+			// leaves them out instead of opening a prompt that can only fail.
+			if canOpenWith(entry) {
+				items = append(items,
+					menuItem{label: "Open in editor", action: actionOpenEditor},
+					menuItem{label: "Open in pager", action: actionOpenPager},
+				)
+			}
+			items = append(items,
+				menuItem{label: "Change permissions…", action: actionChangePermissions},
+				menuItem{label: "Create symlink…", action: actionCreateSymlink},
+				menuItem{label: "Properties", action: actionProperties},
+				menuItem{separator: true},
+				menuItem{label: "Copy", action: actionCopy},
+				menuItem{label: markLabel, action: actionMark},
+				menuItem{separator: true},
+				menuItem{label: "Delete", action: actionDelete},
+			)
+			return items
 		}
 		// The listing shrank between the hit-test and the menu being built.
 		// The directory's actions are still meaningful, and they are the only
@@ -397,6 +417,16 @@ func (m Model) runMenuAction(action menuAction) (tea.Model, tea.Cmd) {
 		return m, nil
 	case actionOpen:
 		return m.openCursorEntry()
+	case actionOpenEditor:
+		return m.startOpenEditor()
+	case actionOpenPager:
+		return m.startOpenPager()
+	case actionChangePermissions:
+		return m.startChangePermissions()
+	case actionCreateSymlink:
+		return m.startCreateSymlink()
+	case actionProperties:
+		return m.startProperties()
 	case actionRename:
 		return m.startRename()
 	case actionCopy:

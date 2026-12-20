@@ -118,6 +118,10 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.previewCacheStamp = msg.stamp
 		m.previewVersion++
 		m.previewLoading = false
+		// The new content may hold fewer lines than the old one the offset
+		// was set against, so the reading position is settled against what
+		// actually arrived.
+		m.clampPreviewScroll()
 		if dirty {
 			// A newer change arrived while this was being gathered. Its
 			// check starts now; at most one load stays in flight.
@@ -133,6 +137,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// the cursor inside a window that still exists at the new size.
 		m.reconcileScroll(0)
 		m.reconcileScroll(1)
+		// A taller or shorter preview shows a different number of lines, so
+		// the reading offset may no longer leave a full last page.
+		m.clampPreviewScroll()
 		// The layout may have just made room for a preview that was yielding
 		// its column, so ask for it again at the new size.
 		return m, m.updatePreview()
@@ -156,8 +163,10 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// The listing never arrived, so the path is not committed. The
 			// header keeps naming the directory whose rows are on screen,
 			// and the failure is reported instead of leaving the two out of
-			// step.
+			// step. A history step that failed leaves its stacks as they
+			// were, and a fresh navigation marks nothing.
 			m.setPending(msg.pane, "")
+			m.historyDir[msg.pane] = historyLoadNone
 			m.loadErr = msg.err
 			return m, nil
 		}
@@ -174,6 +183,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.loadErr = nil
 		m.setPending(msg.pane, "")
 		m.setListTruncated(msg.pane, msg.truncated)
+		oldPath := m.rawPath(msg.pane)
 		if msg.pane == 0 {
 			m.leftPath = msg.path
 			m.leftFiles = msg.files
@@ -191,6 +201,11 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.setScroll(1, 0)
 			}
 		}
+		// The new path is committed now, so this is the one place the pane's
+		// history moves: a fresh navigation records the directory it left and
+		// clears the forward stack, a back or forward step moves the stacks
+		// instead, and a reload of the same directory changes neither.
+		m.commitHistory(msg.pane, oldPath, msg.path, m.historyDir[msg.pane])
 		// Re-apply the pane's sort mode: ReadDir always arrives in name
 		// order, so a size mode would otherwise be lost on every reload.
 		m.applySort(msg.pane)
@@ -413,6 +428,9 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.previewCacheStamp = ""
 		m.previewStamp = ""
 		m.previewVersion++
+		// The highlighted content is rebuilt in the new palette; the reading
+		// position belongs to the old rendering and starts over at the top.
+		m.previewScroll = 0
 		// The load still in flight, if any, belongs to the old version and
 		// cannot be used; the request for the new one replaces it, and the
 		// old one is cancelled so it stops instead of highlighting the rest
@@ -435,6 +453,19 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// No pane reload: opening a file must not disturb the listing or move
 		// the cursor.
 		return m, nil
+
+	case editorFinishedMsg:
+		if msg.err != nil {
+			m.opErr = fmt.Errorf("%s %s: %w", msg.tool, msg.command, msg.err)
+			m.opResult = ""
+			return m, nil
+		}
+		m.opErr = nil
+		m.opResult = msg.verb + " " + msg.name + " with " + msg.command
+		// The program may have changed the file or its directory while it had
+		// the terminal. Refresh the active pane and re-check the preview so
+		// the listing and the preview reflect what is on disk now.
+		return m, tea.Batch(m.refreshPaneCmd(m.activePane), m.updatePreview())
 
 	case fuzzyTickMsg:
 		// A tick outliving the walk it was animating must not restart the

@@ -111,3 +111,132 @@ func TestLoadCarriesMouse(t *testing.T) {
 		t.Error("Load should turn the mouse off when OMAKAIJU_NO_MOUSE says so")
 	}
 }
+
+// OMAKAIJU_HIDE_DOTFILES starts the listing with dotfiles hidden. It follows
+// the same parsing convention as the other bool-ish environment switches:
+// empty or false keeps them visible, true hides them, and an unparseable value
+// is taken as a request to hide them.
+func TestHideDotfilesFromEnv(t *testing.T) {
+	cases := []struct {
+		value string
+		want  bool
+	}{
+		{"", false},
+		{"1", true},
+		{"true", true},
+		{"TRUE", true},
+		{"0", false},
+		{"false", false},
+		{"off", true},
+		{"yes", true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.value, func(t *testing.T) {
+			t.Setenv(hideDotfilesEnv, tc.value)
+			if got := hideDotfilesEnabled(); got != tc.want {
+				t.Errorf("hideDotfilesEnabled() with %s=%q = %v, want %v", hideDotfilesEnv, tc.value, got, tc.want)
+			}
+		})
+	}
+}
+
+// Load has to carry the environment setting into the config the app reads at
+// startup.
+func TestLoadCarriesHideDotfiles(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(hideDotfilesEnv, "1")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.HideDotfiles {
+		t.Error("Load should set HideDotfiles when OMAKAIJU_HIDE_DOTFILES is on")
+	}
+}
+
+// OMAKAIJU_BOOKMARKS seeds the bookmarks overlay. Entries are separated by
+// ':' and each is either "label=/absolute/path" or a bare absolute path whose
+// label is the base name. Empty entries and relative paths are skipped
+// silently rather than failing startup.
+func TestBookmarksFromEnv(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want []Bookmark
+	}{
+		{
+			name: "unset",
+			raw:  "",
+			want: nil,
+		},
+		{
+			name: "labeled and bare",
+			raw:  "projects=/tmp/projects:/usr/share/doc",
+			want: []Bookmark{
+				{Label: "projects", Path: "/tmp/projects"},
+				{Label: "doc", Path: "/usr/share/doc"},
+			},
+		},
+		{
+			name: "invalid entries skipped",
+			raw:  "relative=/tmp/ok:bare-relative:also=relative:empty=::/tmp/also-ok",
+			want: []Bookmark{
+				{Label: "relative", Path: "/tmp/ok"},
+				{Label: "also-ok", Path: "/tmp/also-ok"},
+			},
+		},
+		{
+			name: "equals inside bare absolute path",
+			raw:  "/tmp/a=b",
+			want: []Bookmark{{Label: "a=b", Path: "/tmp/a=b"}},
+		},
+		{
+			name: "empty label falls back to basename",
+			raw:  "=/tmp/plain",
+			want: []Bookmark{{Label: "plain", Path: "/tmp/plain"}},
+		},
+		{
+			name: "cleans path",
+			raw:  "root=/tmp//dir/../root/",
+			want: []Bookmark{{Label: "root", Path: "/tmp/root"}},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(bookmarksEnv, tc.raw)
+			got := bookmarksFromEnv()
+			if len(got) != len(tc.want) {
+				t.Fatalf("bookmarksFromEnv(%q) = %#v, want %#v", tc.raw, got, tc.want)
+			}
+			for i := range tc.want {
+				if got[i] != tc.want[i] {
+					t.Errorf("bookmark %d = %#v, want %#v", i, got[i], tc.want[i])
+				}
+			}
+		})
+	}
+}
+
+// Load has to carry the parsed bookmarks into the config the app is built
+// from.
+func TestLoadCarriesBookmarks(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(bookmarksEnv, "docs=/tmp/docs:/var/log")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Bookmarks) != 2 {
+		t.Fatalf("Load parsed %d bookmarks, want 2", len(cfg.Bookmarks))
+	}
+	if cfg.Bookmarks[0] != (Bookmark{Label: "docs", Path: "/tmp/docs"}) {
+		t.Errorf("first bookmark = %#v", cfg.Bookmarks[0])
+	}
+	if cfg.Bookmarks[1] != (Bookmark{Label: "log", Path: "/var/log"}) {
+		t.Errorf("second bookmark = %#v", cfg.Bookmarks[1])
+	}
+}
