@@ -355,3 +355,84 @@ func TestMoverReportsWhatItMoved(t *testing.T) {
 		t.Errorf("Renamed() = %d, want 1", c.Renamed())
 	}
 }
+
+// A source rewritten in place with the same size and its old mtime restored
+// is still a different file: writing bumps ctime, which utimes cannot set.
+// The move must refuse to remove it at settle and report it.
+func TestMoveLeavesRewrittenSourceWithRestoredMtimeAlone(t *testing.T) {
+	base := t.TempDir()
+	other := crossDeviceDir(t, base)
+
+	src := filepath.Join(base, "video.mkv")
+	original := make([]byte, copyChunk*2)
+	for i := range original {
+		original[i] = 'a'
+	}
+	if err := os.WriteFile(src, original, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mtime := info.ModTime()
+
+	copier, err := NewMover([]string{src}, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Copy one chunk so the move is partway through when the source changes.
+	done, err := copier.Step()
+	if err != nil {
+		t.Fatalf("first step: %v", err)
+	}
+	if done {
+		t.Fatal("the file should need more than one step")
+	}
+
+	// Give the rewrite a later ctime even on a coarse-grained clock.
+	time.Sleep(20 * time.Millisecond)
+	f, err := os.OpenFile(src, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rewritten := make([]byte, len(original))
+	for i := range rewritten {
+		rewritten[i] = 'b'
+	}
+	if _, err := f.WriteAt(rewritten, 0); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(src, mtime, mtime); err != nil {
+		t.Fatal(err)
+	}
+
+	var moveErr error
+	for i := 0; i < 100; i++ {
+		done, err = copier.Step()
+		if err != nil {
+			moveErr = err
+			break
+		}
+		if done {
+			break
+		}
+	}
+	if moveErr == nil {
+		t.Fatal("a move of a rewritten source should refuse to settle")
+	}
+	if !strings.Contains(moveErr.Error(), "changed") {
+		t.Errorf("error = %q, want it to say the source changed", moveErr)
+	}
+	if _, err := os.Stat(src); err != nil {
+		t.Errorf("the changed source should be left alone: %v", err)
+	}
+	failures := copier.Failures()
+	if len(failures) != 1 || failures[0].Name != "video.mkv" {
+		t.Errorf("Failures() = %v, want the rewritten source recorded", failures)
+	}
+}

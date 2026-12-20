@@ -203,20 +203,6 @@ func (c *Copier) Moved() int {
 	return moved
 }
 
-// recordStepFailure notes the entry a move's copy failed on, so the failure is
-// visible through Failures() as well as through the error Step returned.
-func (c *Copier) recordStepFailure(err error) {
-	if !c.move || c.index >= len(c.jobs) {
-		return
-	}
-	job := c.jobs[c.index]
-	c.failures = append(c.failures, MoveFailure{
-		Name: filepath.Base(job.src),
-		Path: job.src,
-		Err:  err,
-	})
-}
-
 // runRenames settles the queued renames. It reports whether it queued new
 // copy work for a rename that turned out to cross devices.
 //

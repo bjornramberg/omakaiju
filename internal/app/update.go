@@ -276,12 +276,16 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				verb = "moved"
 				// The mover reports the entries it could not even start,
 				// and the one that stopped it is reported beside them.
-				failures = append(moverFailures(msg.copier), failures...)
+				failures = append(copierFailures(msg.copier), failures...)
 				done = 0
 				replaced = 0
 				if msg.copier != nil {
 					done = msg.copier.Moved()
 				}
+			} else {
+				// Entries that failed before the one that stopped the
+				// batch are reported beside it, as for a move.
+				failures = append(copierFailures(msg.copier), failures...)
 			}
 			m.recordOpResult(fileOpMsg{
 				verb:      verb,
@@ -308,7 +312,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				var failures []opFailure
 				if msg.copier != nil {
 					moved = msg.copier.Moved()
-					failures = moverFailures(msg.copier)
+					failures = copierFailures(msg.copier)
 				}
 				debugLogWarnings("move", warnErrors(warns))
 				m.recordOpResult(fileOpMsg{
@@ -325,6 +329,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.recordOpResult(fileOpMsg{
 				verb:       "copied",
 				succeeded:  files,
+				failures:   copierFailures(msg.copier),
 				skipped:    skipped,
 				replaced:   replaced,
 				unkeptMeta: unkept,

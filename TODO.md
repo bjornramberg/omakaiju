@@ -69,7 +69,7 @@ security findings are #101–#111, extraction is #95.
   (U+202A–2069 and friends) are not neutralised by the sanitiser yet.
 * **A file whose name is 246 to 255 bytes cannot be trashed**: the name of
   its record file is longer than the filesystem allows.
-* **There is no limit on the number of files a copy will queue (#105)**, and one
+* **There is no limit on the number of files a copy will queue**, and one
   unreadable source aborts the whole batch rather than that one entry.
 * **Blocking filesystem calls happen on the event loop (#106)**: a stat, a trash
   listing, emptying a trash, the per-event preview stamp. On a stalled mount
@@ -77,11 +77,11 @@ security findings are #101–#111, extraction is #95.
 * **Preview and fuzzy work cannot be cancelled (#107).** Holding the cursor key over
   a slow directory starts a read per movement, none of them cancellable; the
   stale result is discarded after the fact, but the work still runs.
-* **Nothing sweeps up after a crash (#109).** A killed copy leaves its scratch
+* **Nothing sweeps up after a crash.** A killed copy leaves its scratch
   files, staged links and hard-link backups behind, and a payload moved to
   the trash before its record was written is invisible to the trash listing
   (emptying the trash does still remove it).
-* **The move source check is size and timestamp only (#110)**, so a source changed
+* **The move source check is size and timestamp only**, so a source changed
   in place with both preserved is treated as unchanged. (The destination
   side of the move race is fixed; the directory rename fallback on
   filesystems without `rename2` is the remaining check-then-rename.)
@@ -181,9 +181,11 @@ page/home/end navigation and mouse support are done.)
    batch-4 (CI pins). GoReleaser is pinned by SHA-256 rather than removed.
 3. **App robustness.** FIFO-safe readers, sanitised crash reports
   , real terminal restore and long-name trashing done
-   in batch-6. Remaining: copy queue cap with per-entry failures (#105),
-   the move source check (#110), crash sweep (#109), then the async work
-   (#106, #107, #108).
+   in batch-6. Remaining: copy queue cap with per-entry failures,
+   the move source check, crash sweep, then the async work
+   (#106, #107, #108). Copy queue/per-entry failures, the move
+   source check and the crash sweep with orphan trash listing
+   done in batch-7.
 4. **Interface honesty.** `Shift+E` acknowledgement, persistent errors,
    operations held or redirected while a listing is in flight, paste naming
    its source.

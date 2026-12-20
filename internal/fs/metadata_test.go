@@ -276,22 +276,13 @@ func TestFailedFileModeLeavesDestinationUntouched(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var stepErr error
-	for i := 0; i < 100; i++ {
-		done, err := c.Step()
-		if err != nil {
-			stepErr = err
-			break
-		}
-		if done {
-			break
-		}
+	drain(t, c)
+	failures := c.Failures()
+	if len(failures) != 1 {
+		t.Fatalf("Failures() = %v, want the refused mode change recorded", failures)
 	}
-	if stepErr == nil {
-		t.Fatal("a copy whose mode cannot be set should fail")
-	}
-	if !strings.Contains(stepErr.Error(), "chmod refused") {
-		t.Errorf("error = %q, want it to name the refused mode change", stepErr)
+	if !strings.Contains(failures[0].Err.Error(), "chmod refused") {
+		t.Errorf("error = %q, want it to name the refused mode change", failures[0].Err)
 	}
 
 	// The destination is the file it was: not the empty scratch file, not a

@@ -117,19 +117,10 @@ func TestCopierFreshCopyRefusesDestinationCreatedAfterPlanning(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var stepErr error
-	for i := 0; i < 100; i++ {
-		done, err := c.Step()
-		if err != nil {
-			stepErr = err
-			break
-		}
-		if done {
-			break
-		}
-	}
-	if stepErr == nil || !strings.Contains(stepErr.Error(), "already exists") {
-		t.Fatalf("step err = %v, want an already-exists refusal", stepErr)
+	drain(t, c)
+	failures := c.Failures()
+	if len(failures) != 1 || !strings.Contains(failures[0].Err.Error(), "already exists") {
+		t.Fatalf("Failures() = %v, want an already-exists refusal", failures)
 	}
 	if got := readFile(t, dst); got != "arrived in between" {
 		t.Errorf("the intervening destination was overwritten: %q", got)

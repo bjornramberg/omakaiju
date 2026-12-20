@@ -13,6 +13,7 @@ import (
 
 	"github.com/bjornramberg/omakaiju/internal/app"
 	"github.com/bjornramberg/omakaiju/internal/config"
+	"github.com/bjornramberg/omakaiju/internal/fs"
 	"github.com/bjornramberg/omakaiju/internal/ui"
 	"github.com/bjornramberg/omakaiju/internal/version"
 
@@ -59,6 +60,14 @@ func main() {
 		}
 		return
 	}
+
+	// Both panes start in the working directory, so any scratch file,
+	// temporary directory or hard-link backup left by a crashed copy is
+	// right where the user is about to look. Past destination directories
+	// are arbitrary and not recorded, so a full sweep of them is not
+	// possible; the startup sweep covers the cwd. Best-effort: a cleanup
+	// failure must not keep the session from starting.
+	_ = fs.SweepScratch(".")
 
 	cfg, err := config.Load()
 	if err != nil {

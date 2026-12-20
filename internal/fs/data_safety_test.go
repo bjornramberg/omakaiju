@@ -305,9 +305,10 @@ func TestCopierCancelBetweenAbortCheckAndCommit(t *testing.T) {
 	}
 }
 
-// A source that disappears between planning and opening fails the step, and
-// the directories the copy created for it are taken away again. Without the
-// unwind the user is left with an empty tree at the destination.
+// A source that disappears between planning and opening is recorded as a
+// per-entry failure, the batch still finishes, and the directories the copy
+// created for that entry are taken away again. Without the cleanup the user
+// is left with an empty tree at the destination.
 func TestCopierMissingSourceRemovesCreatedDirs(t *testing.T) {
 	srcBase := t.TempDir()
 	tree := filepath.Join(srcBase, "tree")
@@ -327,19 +328,10 @@ func TestCopierMissingSourceRemovesCreatedDirs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var stepErr error
-	for i := 0; i < 100; i++ {
-		done, err := c.Step()
-		if err != nil {
-			stepErr = err
-			break
-		}
-		if done {
-			break
-		}
-	}
-	if stepErr == nil {
-		t.Fatal("a source that vanished should fail the step")
+	drain(t, c)
+	failures := c.Failures()
+	if len(failures) != 1 || failures[0].Name != "gone.bin" {
+		t.Fatalf("Failures() = %v, want the vanished file recorded", failures)
 	}
 
 	for _, dir := range []string{dst, filepath.Join(dst, "tree"), filepath.Join(dst, "tree", "sub")} {
@@ -348,7 +340,7 @@ func TestCopierMissingSourceRemovesCreatedDirs(t *testing.T) {
 		}
 	}
 	if c.Pending() != 0 {
-		t.Errorf("Pending() = %d, want 0 after the copy stopped", c.Pending())
+		t.Errorf("Pending() = %d, want 0 after the copy finished", c.Pending())
 	}
 }
 

@@ -9,11 +9,85 @@ import (
 	"runtime"
 	"strings"
 	"sync/atomic"
+	"syscall"
 )
 
 // copyChunk is how many bytes a single Step moves. Bounds how far a copy can
 // overshoot a cancel request.
 const copyChunk = 256 << 10
+
+// copyQueueLimit bounds how many entries a single Copier may queue (files and
+// directories together).
+//
+// Planning walks every source and keeps a job for each entry in memory, so an
+// unbounded tree can exhaust the machine's memory before the copy even starts.
+// The limit matches the finder's walkLimit and the pre-paste size estimate: it
+// is high enough that no ordinary tree reaches it, and it is a variable so a
+// test can lower it.
+var copyQueueLimit = 200000
+
+// sourceIdentity is the inode identity captured for a source when its copy
+// job is queued: device and inode, plus the inode change time when the
+// platform and filesystem report one.
+//
+// Size and modification time alone cannot tell a source that was rewritten in
+// place from the file that was copied when the rewrite kept the same size and
+// restored the old mtime (utimes cannot set ctime, so the rewrite still bumps
+// it). Some platforms and filesystems do not expose a usable ctime; ok and
+// hasCtime record what was available so settle can fall back to size+mtime.
+type sourceIdentity struct {
+	dev, ino uint64
+	ctime    int64
+	ok       bool
+	hasCtime bool
+}
+
+// sourceIdentityOf captures the identity fields available on info.
+func sourceIdentityOf(info os.FileInfo) sourceIdentity {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return sourceIdentity{}
+	}
+	id := sourceIdentity{dev: uint64(st.Dev), ino: uint64(st.Ino), ok: true}
+	if st.Ctim.Sec != 0 || st.Ctim.Nsec != 0 {
+		id.ctime = st.Ctim.Sec*1e9 + int64(st.Ctim.Nsec)
+		id.hasCtime = true
+	}
+	return id
+}
+
+// sourceUnchanged reports whether info still describes the source the job was
+// planned from. It compares size and mtime, and when the queued job captured
+// inode identity also device, inode and ctime. The ctime check catches an
+// in-place rewrite that kept the size and put the old mtime back.
+func sourceUnchanged(job copyJob, info os.FileInfo) bool {
+	if info.Size() != job.size {
+		return false
+	}
+	if job.modTime != 0 && info.ModTime().UnixNano() != job.modTime {
+		return false
+	}
+	id := job.identity
+	if !id.ok {
+		// The platform did not expose a syscall.Stat_t when the job was
+		// queued; size+mtime is all there is to compare.
+		return true
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		// No inode identity on the re-stat either: fall back to size+mtime.
+		return true
+	}
+	if uint64(st.Dev) != id.dev || uint64(st.Ino) != id.ino {
+		return false
+	}
+	if id.hasCtime && (st.Ctim.Sec != 0 || st.Ctim.Nsec != 0) {
+		if st.Ctim.Sec*1e9+int64(st.Ctim.Nsec) != id.ctime {
+			return false
+		}
+	}
+	return true
+}
 
 // progress is an immutable snapshot of a copy's state.
 //
@@ -207,6 +281,10 @@ type copyJob struct {
 	// was queued. A source that changed since then is not the file that was
 	// copied, so a move leaves it alone.
 	modTime int64
+	// identity is the source's device, inode and (when available) ctime when
+	// the job was queued, so settle can tell an in-place rewrite that kept
+	// the size and restored mtime from the file that was copied.
+	identity sourceIdentity
 	// link is the target of a symlink to recreate. A job with isLink set
 	// creates a symlink instead of copying bytes.
 	link string
@@ -386,6 +464,9 @@ func (c *Copier) add(src, dstDir string) error {
 		if err != nil {
 			return err
 		}
+		if err := c.checkQueueRoom(); err != nil {
+			return err
+		}
 		c.jobs = append(c.jobs, copyJob{
 			src:    src,
 			dst:    dst,
@@ -405,15 +486,19 @@ func (c *Copier) add(src, dstDir string) error {
 			c.recordFailure(src, c.refuseRegular(src))
 			return nil
 		}
+		if err := c.checkQueueRoom(); err != nil {
+			return err
+		}
 		c.jobs = append(c.jobs, copyJob{
-			src:     src,
-			dst:     dst,
-			root:    dst,
-			fresh:   dstFresh,
-			size:    info.Size(),
-			mode:    info.Mode(),
-			times:   timesOf(info),
-			modTime: info.ModTime().UnixNano(),
+			src:      src,
+			dst:      dst,
+			root:     dst,
+			fresh:    dstFresh,
+			size:     info.Size(),
+			mode:     info.Mode(),
+			times:    timesOf(info),
+			modTime:  info.ModTime().UnixNano(),
+			identity: sourceIdentityOf(info),
 		})
 		return nil
 	}
@@ -464,6 +549,9 @@ func (c *Copier) add(src, dstDir string) error {
 			return nil
 		}
 		if fi.IsDir() {
+			if err := c.checkQueueRoom(); err != nil {
+				return err
+			}
 			// The directory has to exist even when it holds no files, or a
 			// copy of an empty folder would produce nothing at all.
 			c.dirs = append(c.dirs, dirJob{
@@ -480,14 +568,15 @@ func (c *Copier) add(src, dstDir string) error {
 		}
 		_, entryStatErr := os.Lstat(entryDst)
 		job := copyJob{
-			src:     path,
-			dst:     filepath.Join(root, rel),
-			root:    root,
-			fresh:   os.IsNotExist(entryStatErr),
-			size:    fi.Size(),
-			mode:    fi.Mode(),
-			times:   timesOf(fi),
-			modTime: fi.ModTime().UnixNano(),
+			src:      path,
+			dst:      filepath.Join(root, rel),
+			root:     root,
+			fresh:    os.IsNotExist(entryStatErr),
+			size:     fi.Size(),
+			mode:     fi.Mode(),
+			times:    timesOf(fi),
+			modTime:  fi.ModTime().UnixNano(),
+			identity: sourceIdentityOf(fi),
 		}
 		switch {
 		case fi.Mode()&os.ModeSymlink != 0:
@@ -503,6 +592,9 @@ func (c *Copier) add(src, dstDir string) error {
 			// own: the rest of the tree still copies.
 			c.recordFailure(path, c.refuseRegular(path))
 			return nil
+		}
+		if err := c.checkQueueRoom(); err != nil {
+			return err
 		}
 		c.jobs = append(c.jobs, job)
 		return nil
@@ -520,6 +612,16 @@ func (c *Copier) refuseRegular(path string) *refusedEntry {
 	return &refusedEntry{verb: verb, path: path}
 }
 
+// checkQueueRoom fails when the copier has reached copyQueueLimit entries.
+// It is checked before every append, so the limit bounds both the job slices
+// and the walk's memory use.
+func (c *Copier) checkQueueRoom() error {
+	if len(c.jobs)+len(c.dirs) >= copyQueueLimit {
+		return fmt.Errorf("copy: too many entries to queue (limit %d)", copyQueueLimit)
+	}
+	return nil
+}
+
 // recordFailure notes an entry the transfer could not carry, so the caller
 // can report it without losing the rest of the batch.
 func (c *Copier) recordFailure(path string, err error) {
@@ -528,6 +630,16 @@ func (c *Copier) recordFailure(path string, err error) {
 		Path: path,
 		Err:  err,
 	})
+}
+
+// hasFailure reports whether path already has a recorded failure.
+func (c *Copier) hasFailure(path string) bool {
+	for _, f := range c.failures {
+		if f.Path == path {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Copier) scheduledBytes() int64 {
@@ -634,8 +746,10 @@ func (c *Copier) currentSource() string {
 	return ""
 }
 
-// Step copies up to copyChunk bytes. It reports done when every file is
-// complete; any error is returned with the copier already closed.
+// Step copies up to copyChunk bytes. It reports done when every file has
+// been handled; a per-entry failure is recorded in Failures() and the batch
+// carries on, while a batch-level failure or settle error is returned with
+// the copier already closed.
 //
 // Step owns the fields below the published snapshot for the duration of the
 // call. Abort may be called from another goroutine: it only signals, and this
@@ -709,49 +823,29 @@ func (c *Copier) Step() (done bool, err error) {
 	if c.jobs[c.index].isLink {
 		if c.linkScratch == "" {
 			if err := c.openCurrent(); err != nil {
-				return false, err
+				return c.failEntry(err)
 			}
 			return false, nil
 		}
 		if err := c.finishLink(); err != nil {
-			c.stop()
+			// A cancel that landed before the commit is not a failure: the
+			// destination was left as it was and the copy simply stops.
 			if errors.Is(err, errStopped) {
+				c.stop()
 				return true, nil
 			}
-			return false, err
+			return c.failEntry(err)
 		}
 		c.filesDone++
-		c.index++
-		c.copyPending.Add(-1)
-		c.publish()
-		if c.index >= len(c.jobs) {
-			return c.complete()
-		}
-		return false, nil
+		return c.nextEntry()
 	}
 
 	if c.dst == nil {
 		if err := c.openCurrent(); err != nil {
-			var refused *refusedEntry
-			if errors.As(err, &refused) {
-				// The entry stopped being a regular file between being
-				// queued and being opened. It is reported on its own,
-				// and the rest of the batch carries on.
-				c.recordFailure(refused.path, err)
-				c.index++
-				c.copyPending.Add(-1)
-				c.publish()
-				if c.index >= len(c.jobs) {
-					return c.complete()
-				}
-				return false, nil
-			}
-			c.recordStepFailure(err)
-			// openCurrent may already have created the entry's parent
-			// directories. A failed step leaves the destination as it was,
-			// so the teardown takes them away and closes anything open.
-			c.stop()
-			return false, err
+			// Every per-entry refusal, including an entry that stopped being
+			// a regular file and one whose source vanished, is recorded and
+			// the rest of the batch carries on.
+			return c.failEntry(err)
 		}
 	}
 
@@ -784,9 +878,7 @@ func (c *Copier) Step() (done bool, err error) {
 				c.stop()
 				return true, nil
 			}
-			c.recordStepFailure(err)
-			c.stop()
-			return false, err
+			return c.failEntry(err)
 		}
 		// An abort that landed while the last chunk was being written ends
 		// the copy here rather than counting a file that never landed.
@@ -795,17 +887,86 @@ func (c *Copier) Step() (done bool, err error) {
 			return true, nil
 		}
 		c.filesDone++
-		c.index++
-		c.copyPending.Add(-1)
-		c.publish()
-		if c.index >= len(c.jobs) {
-			return c.complete()
-		}
-		return false, nil
+		return c.nextEntry()
 	default:
-		c.recordStepFailure(err)
-		c.stop()
-		return false, err
+		// A read or write error fails this entry only; its scratch file is
+		// removed and the batch carries on with the next entry.
+		return c.failEntry(err)
+	}
+}
+
+// nextEntry advances past the current job and reports done when no job is
+// left. It is shared by successful and failed entries so both keep the
+// pending counter and the complete transition in step.
+func (c *Copier) nextEntry() (bool, error) {
+	c.index++
+	c.copyPending.Add(-1)
+	c.publish()
+	if c.index >= len(c.jobs) {
+		return c.complete()
+	}
+	return false, nil
+}
+
+// failEntry records the current entry's failure and moves on to the next one
+// instead of abandoning the rest of the batch. The entry's scratch file is
+// removed and anything the entry created and left empty is pruned; the
+// destination holds what was there before. Failures are reported through
+// Failures() and the batch still finishes with done when no job is left.
+func (c *Copier) failEntry(err error) (bool, error) {
+	if c.index < len(c.jobs) {
+		job := c.jobs[c.index]
+		c.recordFailure(job.src, err)
+		partial := c.dstPath
+		c.closeCurrent()
+		if partial != "" {
+			_ = os.Remove(partial)
+		}
+		c.pruneCreatedDirs(job.dst)
+	} else {
+		c.closeCurrent()
+	}
+	return c.nextEntry()
+}
+
+// pruneCreatedDirs removes the directories the copy created for a failed
+// entry when they are now empty, deepest first, so a failed entry does not
+// leave an empty tree at the destination. A directory that holds anything
+// else is left alone, and its metadata entry is forgotten when it goes so
+// finishDirs does not try to touch a directory that is no longer there.
+func (c *Copier) pruneCreatedDirs(dst string) {
+	dir := filepath.Dir(dst)
+	for {
+		clean := filepath.Clean(dir)
+		found := false
+		for _, created := range c.createdDirs {
+			if filepath.Clean(created) == clean {
+				found = true
+				break
+			}
+		}
+		if !found || os.Remove(dir) != nil {
+			return
+		}
+		keptDirs := c.createdDirs[:0]
+		for _, created := range c.createdDirs {
+			if filepath.Clean(created) != clean {
+				keptDirs = append(keptDirs, created)
+			}
+		}
+		c.createdDirs = keptDirs
+		keptMeta := c.createdMeta[:0]
+		for _, meta := range c.createdMeta {
+			if filepath.Clean(meta.path) != clean {
+				keptMeta = append(keptMeta, meta)
+			}
+		}
+		c.createdMeta = keptMeta
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return
+		}
+		dir = parent
 	}
 }
 
@@ -974,7 +1135,11 @@ func (c *Copier) finishCurrent() error {
 	if c.src != nil {
 		if err := c.src.Close(); err != nil {
 			c.src = nil
+			partial := c.dstPath
 			c.closeCurrent()
+			if partial != "" {
+				_ = os.Remove(partial)
+			}
 			return err
 		}
 		c.src = nil
@@ -1329,7 +1494,10 @@ func (c *Copier) finishDirs() error {
 // The check comes first: every destination has to be there, whole, and the
 // size the source promised before any source is removed. A source that
 // changed while it was being copied is not the file that was copied, so
-// removing it would throw away something else.
+// removing it would throw away something else. The source comparison covers
+// size, mtime, and — when the platform reports them — device, inode and
+// ctime, so an in-place rewrite that kept the size and restored the old mtime
+// is still caught by its bumped ctime.
 //
 // A move can settle more than once: a rename that turns out to cross devices
 // at execution time queues a new copy job, and the next settle verifies that
@@ -1353,6 +1521,12 @@ func (c *Copier) settleMove() error {
 	// name it and offer it for another try.
 	fail := func(job copyJob, err error) {
 		problems = append(problems, err.Error())
+		// A job that already failed while it was opened or copied has its
+		// original reason recorded; settle reports the batch as stopped but
+		// does not add a second failure for the same entry.
+		if c.hasFailure(job.src) {
+			return
+		}
 		c.failures = append(c.failures, MoveFailure{
 			Name: filepath.Base(job.src),
 			Path: job.src,
@@ -1391,11 +1565,7 @@ func (c *Copier) settleMove() error {
 			fail(job, fmt.Errorf("%s could not be checked", job.src))
 			continue
 		}
-		if src.Size() != job.size {
-			fail(job, fmt.Errorf("%s changed while it was being copied", job.src))
-			continue
-		}
-		if job.modTime != 0 && src.ModTime().UnixNano() != job.modTime {
+		if !sourceUnchanged(job, src) {
 			fail(job, fmt.Errorf("%s changed while it was being copied", job.src))
 			continue
 		}
