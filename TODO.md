@@ -26,15 +26,14 @@ security findings are #101–#111, extraction is #95.
 
 * **#54 — the release pipeline still fetches its tooling at run time** (security). Done: batch-4 made CI call the pinned `make vuln`/`make static`; batch-5 replaced the goreleaser-action with a direct tarball download pinned by SHA-256 (`ebc3194a…`, fail-closed) for v2.19.0. Cosign/Sigstore was not adopted — digest pinning plus the existing publish-job signature verification covers the hole; dropping GoReleaser for plain `go build` remains possible later.
 
-* **#79 — compression and decompression** (enhancement wanted; no label yet).
-  Preview listing already works for `.zip`, `.tar`, `.tar.gz`/`.tgz` within
-  the existing entry and byte budgets. Remaining: `.tar.xz` and `.rar` (and
-  `.tar.bz2`, which stdlib `compress/bzip2` makes cheap), `.txz`/`.tbz2`
-  detection, and wiring the friendlier unsupported-archive notice into the
-  preview instead of a generic error. `.7z` is deferred: its decoder costs
-  several MiB and carries an unbounded-allocation concern. Extraction is a
-  separate feature (right-click/key command with a destination prompt) and
-  should be split out so preview work can close independently.
+* **#79 — compression and decompression** (enhancement). Done in batch-14:
+  preview listing for `.tar.bz2`/`.tbz2` (stdlib), `.tar.xz`/`.txz`
+  (mikelolasagasti/xz, hard 64 MiB dictionary cap) and `.rar`
+  (rardecode/v2 streaming, dictionary capped), plus the friendly
+  unsupported-format notice (`.7z` lands there). Binary cost +412 KiB.
+  `.7z` stays deferred until a bounded reader exists — its decoder
+  costs several MiB and derives dictionary allocations from the
+  archive header. Extraction is **#95**, still open.
 
 ## Security and robustness — still to fix
 

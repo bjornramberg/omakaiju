@@ -111,6 +111,8 @@ func (p Preview) RenderContentScrolled(c Content, offset int) string {
 		return p.renderImageContent(c)
 	case KindArchive:
 		return p.RenderArchive(ArchiveLines(c.Archive, c.ArchiveTruncated, p.Theme, p.ContentWidth()))
+	case KindArchiveNotice:
+		return p.ArchiveNotice(p.path, archiveMessage(c.Err))
 	case KindDirectory:
 		return p.renderDirectoryContent(c)
 	default:

@@ -45,22 +45,8 @@ func writeZip(t *testing.T, dir string, name string, members []member) string {
 	return path
 }
 
-func writeTar(t *testing.T, dir, name string, members []member, compress bool) string {
+func writeTarMembers(t *testing.T, out io.Writer, members []member) {
 	t.Helper()
-	path := filepath.Join(dir, name)
-	f, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-
-	var out io.Writer = f
-	var gz *gzip.Writer
-	if compress {
-		gz = gzip.NewWriter(f)
-		out = gz
-	}
-
 	tw := tar.NewWriter(out)
 	for _, m := range members {
 		hdr := &tar.Header{Name: m.name, Mode: 0o644, Size: int64(len(m.body))}
@@ -81,11 +67,26 @@ func writeTar(t *testing.T, dir, name string, members []member, compress bool) s
 	if err := tw.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if gz != nil {
+}
+
+func writeTar(t *testing.T, dir, name string, members []member, compress bool) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	if compress {
+		gz := gzip.NewWriter(f)
+		writeTarMembers(t, gz, members)
 		if err := gz.Close(); err != nil {
 			t.Fatal(err)
 		}
+		return path
 	}
+	writeTarMembers(t, f, members)
 	return path
 }
 
@@ -105,7 +106,7 @@ type zeroMember struct {
 	size int64
 }
 
-func writeZeroTarGz(t *testing.T, dir, name string, members []zeroMember) string {
+func writeZeroTar(t *testing.T, dir, name string, members []zeroMember, compress func(io.Writer) io.WriteCloser) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
 	f, err := os.Create(path)
@@ -114,8 +115,8 @@ func writeZeroTarGz(t *testing.T, dir, name string, members []zeroMember) string
 	}
 	defer f.Close()
 
-	gz := gzip.NewWriter(f)
-	tw := tar.NewWriter(gz)
+	out := compress(f)
+	tw := tar.NewWriter(out)
 	zeros := make([]byte, 1<<20)
 	for _, m := range members {
 		hdr := &tar.Header{Name: m.name, Mode: 0o644, Size: m.size, Typeflag: tar.TypeReg}
@@ -137,10 +138,17 @@ func writeZeroTarGz(t *testing.T, dir, name string, members []zeroMember) string
 	if err := tw.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := gz.Close(); err != nil {
+	if err := out.Close(); err != nil {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func writeZeroTarGz(t *testing.T, dir, name string, members []zeroMember) string {
+	t.Helper()
+	return writeZeroTar(t, dir, name, members, func(w io.Writer) io.WriteCloser {
+		return gzip.NewWriter(w)
+	})
 }
 
 func TestListZip(t *testing.T) {
@@ -226,6 +234,95 @@ func TestListTarGz(t *testing.T) {
 	}
 }
 
+// The .tbz2 fixture in testdata holds the same small tar as list.txz, made
+// with bzip2 1.0.8 over a ustar archive (the standard library has no bzip2
+// writer, so it cannot be generated in-test): hello.txt (6 bytes), sub/
+// (dir), sub/data.txt (5), sub/other.txt (4), 165 bytes.
+func TestListTarBz2(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "list.tbz2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantNames := []string{"hello.txt", "sub/", "sub/data.txt", "sub/other.txt"}
+	wantSizes := []int64{6, 0, 5, 4}
+	wantDirs := []bool{false, true, false, false}
+
+	for _, name := range []string{"list.tbz2", "list.tar.bz2"} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), name)
+			if err := os.WriteFile(path, data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			entries, truncated, err := ListArchive(path)
+			if err != nil {
+				t.Fatalf("tar.bz2 listing failed: %v", err)
+			}
+			if truncated {
+				t.Error("small tar.bz2 should not be truncated")
+			}
+			if len(entries) != len(wantNames) {
+				t.Fatalf("entries = %v, want %v", names(entries), wantNames)
+			}
+			for i, e := range entries {
+				if e.Name != wantNames[i] {
+					t.Errorf("names[%d] = %q, want %q", i, e.Name, wantNames[i])
+				}
+				if e.Size != wantSizes[i] {
+					t.Errorf("%s: size = %d, want %d", e.Name, e.Size, wantSizes[i])
+				}
+				if e.IsDir != wantDirs[i] {
+					t.Errorf("%s: IsDir = %v, want %v", e.Name, e.IsDir, wantDirs[i])
+				}
+			}
+		})
+	}
+}
+
+// The .txz fixture in testdata holds a small tar of four entries, made with
+// the system xz CLI because the Go xz package is decode-only: entries
+// hello.txt (6 bytes), sub/ (dir), sub/data.txt (5), sub/other.txt (4).
+func TestListTarXz(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "list.txz"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantNames := []string{"hello.txt", "sub/", "sub/data.txt", "sub/other.txt"}
+	wantSizes := []int64{6, 0, 5, 4}
+	wantDirs := []bool{false, true, false, false}
+
+	for _, name := range []string{"list.txz", "list.tar.xz"} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), name)
+			if err := os.WriteFile(path, data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			entries, truncated, err := ListArchive(path)
+			if err != nil {
+				t.Fatalf("tar.xz listing failed: %v", err)
+			}
+			if truncated {
+				t.Error("small tar.xz should not be truncated")
+			}
+			if len(entries) != len(wantNames) {
+				t.Fatalf("entries = %v, want %v", names(entries), wantNames)
+			}
+			for i, e := range entries {
+				if e.Name != wantNames[i] {
+					t.Errorf("names[%d] = %q, want %q", i, e.Name, wantNames[i])
+				}
+				if e.Size != wantSizes[i] {
+					t.Errorf("%s: size = %d, want %d", e.Name, e.Size, wantSizes[i])
+				}
+				if e.IsDir != wantDirs[i] {
+					t.Errorf("%s: IsDir = %v, want %v", e.Name, e.IsDir, wantDirs[i])
+				}
+			}
+		})
+	}
+}
+
 func TestBareGzIsUnsupported(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "plain.gz")
@@ -249,7 +346,7 @@ func TestBareGzIsUnsupported(t *testing.T) {
 
 func TestUnsupportedFormats(t *testing.T) {
 	dir := t.TempDir()
-	for _, name := range []string{"a.7z", "b.rar", "c.xz"} {
+	for _, name := range []string{"a.7z", "b.bz2", "c.xz", "d.tbz2", "e.txz"} {
 		path := filepath.Join(dir, name)
 		if err := os.WriteFile(path, []byte("payload"), 0o644); err != nil {
 			t.Fatal(err)
@@ -274,9 +371,109 @@ func TestCorruptArchiveErrors(t *testing.T) {
 	}
 }
 
+func TestCorruptRarErrors(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "broken.rar")
+	if err := os.WriteFile(path, []byte("this is not a rar file at all"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := ListArchive(path); err == nil {
+		t.Error("corrupt rar should return an error")
+	} else if errors.Is(err, ErrUnsupportedArchive) {
+		t.Error("corrupt rar should not report as unsupported")
+	}
+}
+
 func TestMissingArchiveErrors(t *testing.T) {
 	if _, _, err := ListArchive(filepath.Join(t.TempDir(), "nope.zip")); err == nil {
 		t.Error("missing file should return an error")
+	}
+}
+
+// The list.rar fixture was made with rar 7.23 using the store method:
+//
+//	rar a -m0 list.rar hello.txt sub
+//
+// It holds hello.txt (6 bytes), sub/data.txt (5 bytes) and the directory sub,
+// and is 165 bytes; unrar l confirms the same three entries.
+func TestListRar(t *testing.T) {
+	entries, truncated, err := ListArchive(filepath.Join("testdata", "list.rar"))
+	if err != nil {
+		t.Fatalf("rar listing failed: %v", err)
+	}
+	if truncated {
+		t.Error("small rar should not be truncated")
+	}
+	wantNames := []string{"hello.txt", "sub", "sub/data.txt"}
+	wantSizes := []int64{6, 0, 5}
+	wantDirs := []bool{false, true, false}
+	if len(entries) != len(wantNames) {
+		t.Fatalf("entries = %v, want %v", names(entries), wantNames)
+	}
+	for i, e := range entries {
+		if e.Name != wantNames[i] {
+			t.Errorf("names[%d] = %q, want %q", i, e.Name, wantNames[i])
+		}
+		if e.Size != wantSizes[i] {
+			t.Errorf("%s: size = %d, want %d", e.Name, e.Size, wantSizes[i])
+		}
+		if e.IsDir != wantDirs[i] {
+			t.Errorf("%s: IsDir = %v, want %v", e.Name, e.IsDir, wantDirs[i])
+		}
+		if e.UnsafePath {
+			t.Errorf("%s: UnsafePath = true, want false", e.Name)
+		}
+	}
+}
+
+// The big.rar fixture was made with rar 7.23:
+//
+//	rar a -m0 big.rar .
+//
+// over 501 empty files (f000.txt through f500.txt), 21.6 KiB.
+func TestListRarTruncatesAtScanCap(t *testing.T) {
+	entries, truncated, err := ListArchive(filepath.Join("testdata", "big.rar"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !truncated {
+		t.Error("large rar should report truncation")
+	}
+	if len(entries) != maxArchiveScan {
+		t.Errorf("entries = %d, want %d", len(entries), maxArchiveScan)
+	}
+}
+
+// encrypted.rar was made with rar 7.23 using header encryption:
+//
+//	rar a -hpsecret -m0 encrypted.rar hello.txt
+//
+// The listing has no password to try, so it reports a plain error instead of
+// prompting or claiming the format is unsupported.
+func TestListRarEncryptedHeaderErrors(t *testing.T) {
+	_, _, err := ListArchive(filepath.Join("testdata", "encrypted.rar"))
+	if err == nil {
+		t.Fatal("encrypted-header rar should return an error")
+	}
+	if errors.Is(err, ErrUnsupportedArchive) {
+		t.Errorf("encrypted rar reported as unsupported: %v", err)
+	}
+}
+
+// encrypted_files.rar was made with rar 7.23 encrypting file contents:
+//
+//	rar a -psecret -m0 encrypted_files.rar hello.txt
+//
+// Its headers are readable but the member contents are encrypted, and the
+// listing must return a plain error rather than a listing it cannot honour.
+func TestListRarEncryptedFileErrors(t *testing.T) {
+	_, _, err := ListArchive(filepath.Join("testdata", "encrypted_files.rar"))
+	if err == nil {
+		t.Fatal("encrypted-file rar should return an error")
+	}
+	if errors.Is(err, ErrUnsupportedArchive) {
+		t.Errorf("encrypted rar reported as unsupported: %v", err)
 	}
 }
 
@@ -364,6 +561,66 @@ func TestListTgzHugeMemberIsBoundedAndTruncated(t *testing.T) {
 
 // When the budget runs out while walking a valid, complete archive, the
 // listing is cut short rather than reported as an error.
+// big.tbz2 in testdata is a 4 MiB member of zeros compressed to 109 bytes. As
+// with gzip and xz, the header stops the listing before the payload is
+// decompressed.
+func TestListTbz2HugeMemberIsBoundedAndTruncated(t *testing.T) {
+	restore := maxArchiveDecompress
+	maxArchiveDecompress = 1 << 20
+	t.Cleanup(func() { maxArchiveDecompress = restore })
+
+	const memberSize = 4 << 20
+	start := time.Now()
+	entries, truncated, err := ListArchive(filepath.Join("testdata", "big.tbz2"))
+	elapsed := time.Since(start)
+
+	if err != nil {
+		t.Fatalf("listing a member larger than the budget failed: %v", err)
+	}
+	if !truncated {
+		t.Error("a member larger than the budget should report truncation")
+	}
+	if len(entries) != 1 || entries[0].Name != "big.bin" {
+		t.Fatalf("entries = %v, want [big.bin]", names(entries))
+	}
+	if entries[0].Size != memberSize {
+		t.Errorf("size = %d, want %d", entries[0].Size, int64(memberSize))
+	}
+	if elapsed > 5*time.Second {
+		t.Errorf("listing took %v; the budget should stop it early", elapsed)
+	}
+}
+
+// big.txz in testdata is an xz-compressed tar declaring one 4 MiB member of
+// zeros (1.2 KiB on disk since zeros compress away). The budget stops the
+// listing at the header without decompressing it.
+func TestListTxzHugeMemberIsBoundedAndTruncated(t *testing.T) {
+	restore := maxArchiveDecompress
+	maxArchiveDecompress = 1 << 20
+	t.Cleanup(func() { maxArchiveDecompress = restore })
+
+	const memberSize = 4 << 20
+	start := time.Now()
+	entries, truncated, err := ListArchive(filepath.Join("testdata", "big.txz"))
+	elapsed := time.Since(start)
+
+	if err != nil {
+		t.Fatalf("listing a member larger than the budget failed: %v", err)
+	}
+	if !truncated {
+		t.Error("a member larger than the budget should report truncation")
+	}
+	if len(entries) != 1 || entries[0].Name != "big.bin" {
+		t.Fatalf("entries = %v, want [big.bin]", names(entries))
+	}
+	if entries[0].Size != memberSize {
+		t.Errorf("size = %d, want %d", entries[0].Size, int64(memberSize))
+	}
+	if elapsed > 5*time.Second {
+		t.Errorf("listing took %v; the budget should stop it early", elapsed)
+	}
+}
+
 func TestListTgzBudgetCutIsTruncationNotError(t *testing.T) {
 	// As above: a small budget and a small archive exercise the same path.
 	restore := maxArchiveDecompress
