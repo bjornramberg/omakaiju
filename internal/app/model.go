@@ -292,6 +292,32 @@ type Model struct {
 	// fuzzySpinner is the current animation frame.
 	fuzzySpinner int
 
+	// searchActive pins the content search overlay open; it is modal like the
+	// fuzzy finder. searchInput holds the query, searchResults the matching
+	// paths relative to searchRoot, and searchCursor the selected row.
+	searchActive bool
+	searchInput  string
+	// searchResults are replaced when a search lands; searchDone switches the
+	// overlay from the query input to the results view, even when the list is
+	// empty ("no matches"). searchRunning marks the walk and reads in flight.
+	searchResults []fs.ContentMatch
+	searchCursor  int
+	searchRunning bool
+	searchDone    bool
+	// searchRoot is the directory the current search walked, so a result path
+	// can be joined back to the file it names.
+	searchRoot  string
+	searchStats fs.SearchStats
+	// searchHint is the transient line under the input or results, such as
+	// "type a query" or "cancelled".
+	searchHint string
+	// searchGen identifies the current search run. A result from a cancelled,
+	// closed or superseded run carries an older generation and is dropped.
+	searchGen int
+	// searchCancel stops the walk and its reads in flight, the same way
+	// previewCancel and fuzzyCancel stop theirs.
+	searchCancel context.CancelFunc
+
 	// splashStep counts the version-splash frames drawn since startup; the
 	// bar renders the corresponding mix level until the splash fades out.
 	splashStep int

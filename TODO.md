@@ -173,6 +173,5 @@ trashes still needs mount-table discovery in fs.)
    overlay, chmod/symlink creation, bookmarks and directory history
    (batch-12). Done in batch-13: per-filesystem trash discovery + empty-all, session
    restore, filter search by size/date/kind/ext, mounts overlay with
-   unmount. Remaining: content search, archive formats (#79 remainder
-   and extraction #95), and the two open decisions (config file,
-   command line).
+   unmount. Remaining: extraction (#95) and the two open decisions (config file,
+   command line). Content search done in batch-15.

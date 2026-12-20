@@ -127,6 +127,31 @@ is treated as a plain substring. When no token is a valid criterion the whole
 filter string is matched as one substring, spaces included, so previous
 behaviour is unchanged.
 
+### Content search
+
+`alt+f` opens the content search overlay. Type the text to look for and press
+`Enter` to search the active pane's current directory recursively. Matching is
+a plain case-insensitive substring of the file text — there is no regex or word
+matching. Only regular files are read; symlinks are not followed. Files larger
+than 1 MiB, files with a NUL byte in their first 8 KiB (binary files), and
+files that cannot be read are skipped and counted in the stats line; they never
+stop the search. The walk is capped at 200,000 entries and the result at 500
+matches; when either cap is reached the stats line ends with `(partial)`.
+
+While typing, `Esc` closes the overlay. An empty query on `Enter` does nothing
+and shows `type a query`. While a search is running, `Esc` cancels it via its
+context and returns to the query with a `cancelled` note. Results replace the
+query view: paths are shown relative to the search root (shortened from the
+left on narrow panels), `up`/`down` (and `ctrl+j`/`ctrl+k`) move, and `Enter`
+jumps the active pane to the file's directory with the cursor on the file;
+`Esc` or `backspace` returns to the query keeping the text, and `Esc` from the
+query closes. An empty result list says `no matches`, and the stats line reads
+`N matches in M files scanned (K skipped)`.
+
+Content search is distinct from `Shift+F`, which filters the active pane's
+listing by entry name and metadata, and from `Shift+P`, which fuzzy-matches
+entry names under the active pane without reading file contents.
+
 ### Trash
 
 `Shift+T` opens the trash overlay. It lists the home trash first (rows

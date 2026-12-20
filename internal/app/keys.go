@@ -116,6 +116,10 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleFuzzyKeys(msg)
 	}
 
+	if m.searchActive {
+		return m.handleSearchKeys(msg)
+	}
+
 	if m.keyListActive {
 		return m.handleKeyListKeys(msg)
 	}
@@ -258,6 +262,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		ctx, cancel := context.WithCancel(context.Background())
 		m.fuzzyCancel = cancel
 		return m, loadFuzzyFilesCmd(ctx, root)
+	case nav.ActionSearchContent:
+		return m.openSearch()
 	case nav.ActionFilter:
 		m.mode = inputFilter
 		m.inputBuf = ""

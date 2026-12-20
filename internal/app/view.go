@@ -347,6 +347,10 @@ func (m Model) view() tea.View {
 		view = ui.OverlayCentered(view, finder.Render(), m.width)
 	}
 
+	if m.searchActive {
+		view = ui.OverlayCentered(view, m.renderSearchOverlay(), m.width)
+	}
+
 	if m.keyListActive {
 		keyList := ui.NewKeyList(m.width, m.height, m.theme)
 		keyList.Focused = true

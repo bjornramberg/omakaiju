@@ -14,6 +14,7 @@ const (
 	ActionStack
 	ActionFilter
 	ActionFuzzyFind
+	ActionSearchContent
 	ActionRefresh
 	ActionClear
 	ActionSort
@@ -116,6 +117,7 @@ var Keybinds = []Keybind{
 	{"alt+h", ActionToggleDotfiles, "toggle hidden files", SectionPaneView},
 	{"shift+p", ActionFuzzyFind, "fuzzy find (type to search, arrows or ctrl+j/k move, enter jumps)", SectionPaneView},
 	{"shift+f", ActionFilter, "filter pane", SectionPaneView},
+	{"alt+f", ActionSearchContent, "search content", SectionPaneView},
 	{"shift+g", ActionGoto, "goto path", SectionPaneView},
 	{"shift+e", ActionRefresh, "refresh pane", SectionPaneView},
 	{"shift+k", ActionKeyList, "key list overlay", SectionPaneView},
