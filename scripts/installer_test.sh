@@ -83,8 +83,33 @@ if ! grep -q "MCowBQYDK2VwAyEA" "$WORK/install.sh"; then
   fail "the test key was not written into the installer"
 fi
 
-# A local server for the fake release.
-( cd "$WORK" && exec python3 -m http.server "$PORT" --bind 127.0.0.1 ) >/dev/null 2>&1 &
+# A local server for the fake release. It behaves like the static server the
+# harness used to run, except that when the marker file exists every request
+# for the signature answers 500: a failure that is not "this release has no
+# signature" and so must not fall through to the unsigned branch.
+cat >"$WORK/server.py" <<'PY'
+import http.server
+import os
+import sys
+
+port, root, fail_flag = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=root, **kwargs)
+
+    def do_GET(self):
+        if self.path.endswith("/checksums.txt.sig") and os.path.exists(fail_flag):
+            self.send_error(500, "simulated signature fetch failure")
+            return
+        super().do_GET()
+
+    def log_message(self, format, *args):
+        pass
+
+http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+PY
+( exec python3 "$WORK/server.py" "$PORT" "$WORK" "$WORK/fail-sig" ) >/dev/null 2>&1 &
 SERVER=$!
 BASE="http://127.0.0.1:$PORT"
 
@@ -120,11 +145,14 @@ install_run() {
   echo "$out"
 }
 
-# 1. A signed release installs.
+# 1. A signed release installs, and the outcome names the checksum it verified.
+want_sha="$(cd "$REL" && sha256sum omakaiju_linux_amd64.tar.gz | cut -d' ' -f1)"
 sign "$WORK/test-key.pem"
 out="$(install_run 0 "a signed release installs")"
 [ -x "$WORK/prefix/bin/omakaiju" ] || fail "the binary was not installed"
 grep -q "omakaiju v9.9.9" "$WORK/prefix/bin/omakaiju" || fail "the wrong binary was installed"
+grep -q "matches the signed checksums (sha256 $want_sha)" "$out" ||
+  fail "the signed outcome did not report the installed tarball's SHA-256"
 pass "a signed release installs"
 
 # 2. A binary that changed after the signature was made is refused.
@@ -150,14 +178,73 @@ grep -q "signature does not check out" "$out" || fail "the refusal did not name 
 pass "a signature from another key is refused"
 
 # 5. A release with no signature at all is refused, unless the user says so.
+#    The missing signature is a 404; that is the one signature-fetch failure
+#    that may reach the unsigned branch.
 rm -f "$REL/checksums.txt.sig"
 out="$(install_run 1 "an unsigned release is refused")"
 grep -q "carries no signature" "$out" || fail "the refusal did not name the missing signature"
 pass "an unsigned release is refused"
 
+want_sha="$(cd "$REL" && sha256sum omakaiju_linux_amd64.tar.gz | cut -d' ' -f1)"
 out="$(install_run 0 "an unsigned release installs when allowed" OMAKAIJU_ALLOW_UNSIGNED=1)"
 grep -q "WARNING" "$out" || fail "the unsigned install did not warn"
+grep -q "checksums matched but were NOT signed (sha256 $want_sha)" "$out" ||
+  fail "the unsigned install did not say the checksums were unsigned with their SHA-256"
 pass "an unsigned release installs when the user allows it"
+
+# 5b. A signature fetch that fails for a reason other than 404 is a hard
+#     error, even when OMAKAIJU_ALLOW_UNSIGNED=1: the opt-out is for a
+#     release published without a signature, not for a check that failed.
+touch "$WORK/fail-sig"
+out="$(install_run 1 "a failed signature fetch is refused even when unsigned is allowed" OMAKAIJU_ALLOW_UNSIGNED=1)"
+rm -f "$WORK/fail-sig"
+grep -q "could not fetch the release signature" "$out" ||
+  fail "the failed signature fetch was not named"
+grep -q "nothing was installed" "$out" ||
+  fail "the failed signature fetch did not say nothing was installed"
+if [ -e "$WORK/prefix/bin/omakaiju" ]; then
+  fail "a failed signature fetch installed a binary"
+fi
+pass "a failed signature fetch is refused even when unsigned is allowed"
+
+# 5c. A tarball whose omakaiju member is a symlink is refused: only a regular
+#     file extracted from the archive is ever installed, even if the link
+#     points at a real executable on this machine.
+mkdir -p "$WORK/link"
+ln -s "$WORK/omakaiju" "$WORK/link/omakaiju"
+tar czf "$REL/omakaiju_linux_amd64.tar.gz" -C "$WORK/link" omakaiju
+( cd "$REL" && sha256sum omakaiju_linux_amd64.tar.gz >checksums.txt )
+sign "$WORK/test-key.pem"
+out="$(install_run 1 "a tarball with a symlink member is refused")"
+grep -q "does not carry a regular omakaiju file" "$out" ||
+  fail "the symlink refusal did not name the regular-file requirement"
+if [ -e "$WORK/prefix/bin/omakaiju" ]; then
+  fail "a symlink member was installed"
+fi
+pass "a tarball with a symlink member is refused"
+cp "$WORK/good.tar.gz" "$REL/omakaiju_linux_amd64.tar.gz"
+
+# 5d. A base URL that is not HTTPS is refused before anything is downloaded;
+#     loopback HTTP is the test seam the rest of this file uses.
+prefix="$WORK/prefix"
+rm -rf "$prefix"
+out="$WORK/out.txt"
+set +e
+env OMAKAIJU_NO_PROMPT=1 OMAKAIJU_PREFIX="$prefix" \
+  OMAKAIJU_BASE_URL="http://example.invalid/omakaiju/releases" \
+  sh "$WORK/install.sh" "$TAG" >"$out" 2>&1
+got=$?
+set -e
+if [ "$got" != 1 ]; then
+  cat "$out" >&2
+  fail "an insecure base URL was not refused: exit $got"
+fi
+grep -q "OMAKAIJU_BASE_URL must start with https://" "$out" ||
+  fail "the insecure base URL refusal did not name the requirement"
+if [ -e "$prefix/bin/omakaiju" ]; then
+  fail "an insecure base URL installed a binary"
+fi
+pass "an insecure base URL is refused before downloading"
 
 # A valid signed release for the presentation tests below.
 ( cd "$REL" && sha256sum omakaiju_linux_amd64.tar.gz >checksums.txt )
