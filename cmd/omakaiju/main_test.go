@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bjornramberg/omakaiju/internal/app"
+	"github.com/bjornramberg/omakaiju/internal/config"
 	"github.com/bjornramberg/omakaiju/internal/version"
 )
 
@@ -203,6 +205,45 @@ func TestValidateStartDir(t *testing.T) {
 	}
 	if err := validateStartDir(filepath.Join(dir, "missing")); err == nil {
 		t.Error("a missing path was accepted as a start directory")
+	}
+}
+
+// The session restores the active pane, and the positional start-dir argument
+// still wins for the active pane when one is given.
+func TestSessionOptionsStartDirOverridesActivePane(t *testing.T) {
+	base := t.TempDir()
+	left := t.TempDir()
+	right := t.TempDir()
+	start := t.TempDir()
+	sessionFile := filepath.Join(base, "session.json")
+	session := `{"active_pane":1,"pane_dirs":["` + left + `","` + right + `"],"left_sort":"name","right_sort":"name","hide_dotfiles":false}` + "\n"
+	if err := os.WriteFile(sessionFile, []byte(session), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{
+		ThemePath:   filepath.Join(base, "none.toml"),
+		SessionPath: sessionFile,
+	}
+
+	m := app.NewModel(cfg, sessionModelOptions(cfg, nil, "")...)
+	if got := m.ActiveDir(); got != right {
+		t.Errorf("ActiveDir without start dir = %q, want saved active pane %q", got, right)
+	}
+
+	m = app.NewModel(cfg, sessionModelOptions(cfg, nil, start)...)
+	if got := m.ActiveDir(); got != start {
+		t.Errorf("ActiveDir with start dir = %q, want start dir %q", got, start)
+	}
+
+	// With the session disabled the saved pane directory is not loaded.
+	cfg.SessionPath = ""
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m = app.NewModel(cfg, sessionModelOptions(cfg, nil, "")...)
+	if got := m.ActiveDir(); got != cwd {
+		t.Errorf("ActiveDir with session disabled = %q, want cwd %q", got, cwd)
 	}
 }
 

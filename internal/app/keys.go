@@ -132,6 +132,10 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleBookmarksKeys(msg)
 	}
 
+	if m.mountsActive {
+		return m.handleMountsKeys(msg)
+	}
+
 	if m.mode != inputNone {
 		return m.handleInputKeys(msg)
 	}
@@ -216,6 +220,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.gotoHomeDir()
 	case nav.ActionBookmarks:
 		return m.openBookmarks()
+	case nav.ActionMounts:
+		return m.openMounts()
 	case nav.ActionHistoryBack:
 		return m.historyBack()
 	case nav.ActionHistoryForward:

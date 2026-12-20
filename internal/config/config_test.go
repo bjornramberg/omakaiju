@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"path/filepath"
+	"testing"
+)
 
 // OMAKAIJU_NO_ICONS is the opt-in switch for a terminal without a Nerd Font.
 // An absent or false value keeps the icons; any true value turns them off, and
@@ -217,6 +220,92 @@ func TestBookmarksFromEnv(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// SessionPath resolves in order: OMAKAIJU_SESSION_FILE, then an absolute
+// XDG_STATE_HOME, then $HOME/.local/state; OMAKAIJU_NO_SESSION disables it.
+func TestSessionPathResolution(t *testing.T) {
+	home := t.TempDir()
+	state := t.TempDir()
+	cases := []struct {
+		name     string
+		override string
+		xdg      string
+		noSess   string
+		want     string
+	}{
+		{
+			name:     "explicit file wins",
+			override: "/tmp/custom-session.json",
+			xdg:      state,
+			want:     "/tmp/custom-session.json",
+		},
+		{
+			name: "xdg state home",
+			xdg:  state,
+			want: filepath.Join(state, "omakaiju", "session.json"),
+		},
+		{
+			name: "relative xdg ignored",
+			xdg:  "relative/state",
+			want: filepath.Join(home, ".local", "state", "omakaiju", "session.json"),
+		},
+		{
+			name: "home fallback",
+			want: filepath.Join(home, ".local", "state", "omakaiju", "session.json"),
+		},
+		{
+			name:   "disabled",
+			noSess: "1",
+			xdg:    state,
+			want:   "",
+		},
+		{
+			name:     "disabled beats override",
+			override: "/tmp/custom-session.json",
+			noSess:   "true",
+			want:     "",
+		},
+		{
+			name:   "unparseable disables",
+			noSess: "yes",
+			want:   "",
+		},
+		{
+			name:   "false keeps session",
+			noSess: "0",
+			want:   filepath.Join(home, ".local", "state", "omakaiju", "session.json"),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_STATE_HOME", tc.xdg)
+			t.Setenv(sessionFileEnv, tc.override)
+			t.Setenv(noSessionEnv, tc.noSess)
+			if got := SessionPath(); got != tc.want {
+				t.Errorf("SessionPath() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// Load has to carry the resolved session path into the config the app reads.
+func TestLoadCarriesSessionPath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", "")
+	t.Setenv(sessionFileEnv, "")
+	t.Setenv(noSessionEnv, "")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(home, ".local", "state", "omakaiju", "session.json")
+	if cfg.SessionPath != want {
+		t.Errorf("cfg.SessionPath = %q, want %q", cfg.SessionPath, want)
 	}
 }
 

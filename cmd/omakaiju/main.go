@@ -91,7 +91,7 @@ func main() {
 	// is over.
 	tracker := app.NewStartupTracker(os.Stdout, app.ProcessStart(entered))
 
-	m := app.NewModel(cfg, app.WithStartup(tracker), app.WithStartDir(startDir))
+	m := app.NewModel(cfg, sessionModelOptions(cfg, tracker, startDir)...)
 	p := tea.NewProgram(m, tea.WithOutput(tracker))
 
 	// Capture the terminal settings before Bubble Tea enters raw mode, so
@@ -116,6 +116,14 @@ func main() {
 	}()
 
 	final, err := p.Run()
+	fm, ok := final.(app.Model)
+	if ok && cfg.SessionPath != "" {
+		// Save the session whenever the final model came back, including
+		// after a recovered crash or a run that returned an error: the pane
+		// directories are valid state and the user expects to return to them.
+		// A session that cannot be written is not a reason to fail the exit.
+		_ = app.SaveSession(cfg.SessionPath, fm.SessionState())
+	}
 	if err != nil {
 		// Bubble Tea restores the terminal on the paths it owns, but an
 		// error that escaped the program may not have gone through one.
@@ -124,7 +132,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	if fm, ok := final.(app.Model); ok {
+	if ok {
 		// A caller that wants to change directory after leaving
 		// (cd "$(omakaiju)") asks for the active pane's final path on
 		// stdout. It is written alone on its line and only on a normal
@@ -139,6 +147,21 @@ func main() {
 			fmt.Fprint(os.Stderr, app.FormatCrashReports(reports))
 		}
 	}
+}
+
+// sessionModelOptions builds the constructor options for a run: the startup
+// tracker, the saved session when enabled and readable, and the positional
+// start-dir argument last so it overrides the session's active pane while the
+// other pane keeps its saved directory.
+func sessionModelOptions(cfg config.Config, tracker *app.StartupTracker, startDir string) []app.Option {
+	opts := []app.Option{app.WithStartup(tracker)}
+	if cfg.SessionPath != "" {
+		if st, ok := app.LoadSession(cfg.SessionPath); ok {
+			opts = append(opts, app.WithSession(st))
+		}
+	}
+	opts = append(opts, app.WithStartDir(startDir))
+	return opts
 }
 
 // startDirArg returns the first positional argument, skipping flag-like

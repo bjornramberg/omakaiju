@@ -48,6 +48,7 @@ const (
 	ActionBookmarks
 	ActionHistoryBack
 	ActionHistoryForward
+	ActionMounts
 )
 
 // Section groups actions for the key-list overlay.
@@ -125,6 +126,7 @@ var Keybinds = []Keybind{
 	{"alt+left", ActionHistoryBack, "history back", SectionSystem},
 	{"alt+right", ActionHistoryForward, "history forward", SectionSystem},
 	{"alt+b", ActionBookmarks, "open bookmarks", SectionSystem},
+	{"alt+u", ActionMounts, "mounts", SectionSystem},
 	{"alt+e", ActionOpenEditor, "open in editor", SectionSystem},
 	{"alt+m", ActionChangePermissions, "change permissions", SectionSystem},
 	{"alt+enter", ActionProperties, "show properties", SectionSystem},

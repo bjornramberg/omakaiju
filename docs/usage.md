@@ -105,6 +105,61 @@ starts with them hidden, and `alt+h` toggles them on and off for the session.
 Hiding is view-only: the filter composes with it, and hidden entries come back
 when the toggle is pressed again.
 
+### Filtering
+
+`Shift+F` filters the active pane; type to edit, `Enter` commits, and `Esc`
+clears. The text is split on spaces. Tokens that name a criterion match on
+entry metadata:
+
+| Criterion | Matches |
+|-----------|---------|
+| `ext:<ext>` | Name extension equals `<ext>`, case-insensitive, leading dot optional (`ext:go` or `ext:.GO`) |
+| `kind:dir`, `kind:file` | Entry kind |
+| `size:<op><n>[b\|k\|m\|g]` | Size comparison; `<op>` is `>`, `<`, `>=`, `<=`, or `=` (a plain number means equals), suffixes are 1024-based and case-insensitive |
+| `newer:<n>d` | Modified within the last `n` days (`d` optional) |
+| `older:<n>d` | Modified more than `n` days ago (`d` optional) |
+
+Remaining tokens are case-insensitive substrings of the name, ANDed together
+with each other and with every criterion. For example `kind:file ext:go
+size:>1m newer:7d` shows large Go files changed this week. A token with a
+criterion prefix but a malformed value, such as `size:abc` or `kind:banana`,
+is treated as a plain substring. When no token is a valid criterion the whole
+filter string is matched as one substring, spaces included, so previous
+behaviour is unchanged.
+
+### Trash
+
+`Shift+T` opens the trash overlay. It lists the home trash first (rows
+labelled `home`) and then every per-filesystem trash discovered from the mount
+table, grouped under its root path. Each entry shows its name, collection
+label, origin and deletion date; `up`/`down` (and `pgup`/`pgdown`/`home`/`end`)
+move, `r` restores the selected entry to its recorded origin, and `Esc`/`q`
+closes the panel. Restoring an entry with no origin record is refused. A trash
+root that could not be listed appears as one `<root>: <error>` row and
+restoring it is skipped.
+
+`Shift+E` asks before emptying: the first press arms the question, naming the
+scope ("home trash and N per-filesystem trashes" when any were discovered),
+and only a second `Shift+E` empties them all in one step; `Enter` or `Esc`
+cancels. The result reports how many trashes were emptied and which failed.
+
+Quitting with items in the home trash asks whether to empty it first. That
+prompt covers the home trash only, so quitting never walks the mount table;
+empty the per-filesystem trashes from the trash overlay.
+
+### Mounts
+
+`alt+u` opens the mounts overlay, which reads the mount table and lists each
+mountpoint with its filesystem type and an `ro`/`rw` marker. `up`/`down` (and
+`pgup`/`pgdown`/`home`/`end`) move, `Enter` closes the overlay and moves the
+active pane to the selected mountpoint, and `Esc`/`q` closes it. `u` unmounts
+the selected mountpoint after a two-step confirmation: the first press shows
+`press u again to unmount <mountpoint>`, and only a second `u` calls unmount;
+`Enter` or `Esc` cancels the question. The root mountpoint `/` is refused, and
+a failed unmount (for example `operation not permitted` without privileges or
+`device or resource busy` while a file is open) is reported as the system
+returned it. The list reloads after the attempt.
+
 ### Bookmarks
 
 `alt+b` opens the bookmarks overlay. It lists `home` first, followed by the
@@ -150,6 +205,18 @@ final directory path alone on stdout. That makes it usable from a shell:
 ```bash
 cd "$(OMAKAIJU_PRINT_DIR_ON_EXIT=1 omakaiju)"
 ```
+
+### Session restore
+
+On exit omakaiju saves the active pane, both pane directories, each pane's
+sort mode and whether hidden files are shown, and restores them on the next
+launch. The saved file is `$XDG_STATE_HOME/omakaiju/session.json`, falling
+back to `$HOME/.local/state/omakaiju/session.json`. `OMAKAIJU_SESSION_FILE`
+names an explicit file instead, and `OMAKAIJU_NO_SESSION=1` disables saving
+and restoring. A missing or corrupt session file, an unknown sort mode, or a
+saved directory that no longer exists is ignored field by field and never stops
+startup. The positional start-directory argument still wins for the active
+pane when both are present.
 
 ---
 

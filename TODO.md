@@ -142,14 +142,11 @@ trashes still needs mount-table discovery in fs.)
   trash view works; the home trash has a quit-time prompt today).
   medium).
   flags between runs — that last one needs the config decision below.
-* **Mounts, and unmounting a removable disk** (medium).
-* **A configuration file, and a way to restore the last session** (small to
   medium; the project prefers environment variables for small settings, so a
   configuration file is a decision rather than an oversight).
   (small).
 * **A command line** (medium; the project has decided against a general
   command line, so this is a decision to revisit).
-* **Searching by content, date, size or kind** (medium).
 * **Decided against, and not to be scheduled:** tabs and workspaces,
   resizable panes, git status badges, image previews through Kitty or Sixel
   graphics, and a bare-letter or `h/j/k/l` keymap.
@@ -161,13 +158,10 @@ trashes still needs mount-table discovery in fs.)
    of #54). Remaining in this batch: nothing.
 2. **Installer and release (#49, #54).** Done in batch-5 (installer) and
    batch-4 (CI pins). GoReleaser is pinned by SHA-256 rather than removed.
-3. **App robustness.** FIFO-safe readers, sanitised crash reports
-  , real terminal restore and long-name trashing done
-   in batch-6. Remaining: copy queue cap with per-entry failures,
-   the move source check, crash sweep, then the async work
-   (#106, #107, #108). Copy queue/per-entry failures, the move
-   source check and the crash sweep with orphan trash listing
-   done in batch-7.
+3. **App robustness.** Done: FIFO-safe readers, sanitised crashes,
+   terminal restore, long-name trash (#101-#104, batch-6); copy queue,
+   move settle, crash sweep (#105, #109, #110, batch-7); async work
+   (#106-#108, batch-8).
 4. **Interface honesty.** Done in batch-9: `Shift+E` acknowledgement,
    persistent errors, operations refused while a listing is in flight,
    paste naming its source, plus marked-row/exec/hostname polish and the
@@ -178,7 +172,8 @@ trashes still needs mount-table discovery in fs.)
    hide-dotfiles toggle, scrolling preview, starting directory and
    print-dir-on-exit (batch-11); editor/pager opening, properties
    overlay, chmod/symlink creation, bookmarks and directory history
-   (batch-12). Remaining: per-filesystem trash discovery, session
-   restore, search by content/date/size/kind, mounts, and the two
-   open decisions (config file, command line). Archive formats and
-   extraction ride along in #79/#95.
+   (batch-12). Done in batch-13: per-filesystem trash discovery + empty-all, session
+   restore, filter search by size/date/kind/ext, mounts overlay with
+   unmount. Remaining: content search, archive formats (#79 remainder
+   and extraction #95), and the two open decisions (config file,
+   command line).

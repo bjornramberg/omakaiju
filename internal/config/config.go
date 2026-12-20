@@ -38,6 +38,10 @@ type Config struct {
 	ThemeWatchDirs []string
 	// OmarchyStateDir is the root whose changes signal a theme switch.
 	OmarchyStateDir string
+	// SessionPath is where the session state (pane directories, active pane,
+	// sort modes and dotfile visibility) is saved on exit and restored on
+	// launch. It is empty when OMAKAIJU_NO_SESSION disables saving.
+	SessionPath string
 }
 
 // Bookmark is one saved directory in the bookmarks overlay.
@@ -76,6 +80,7 @@ func Load() (Config, error) {
 		Mouse:           !mouseDisabled(),
 		HideDotfiles:    hideDotfilesEnabled(),
 		Bookmarks:       bookmarksFromEnv(),
+		SessionPath:     SessionPath(),
 	}
 	cfg.ThemeWatchDirs = watchDirs(home, colorsFile)
 	return cfg, nil
@@ -159,6 +164,50 @@ func hideDotfilesEnabled() bool {
 		return true
 	}
 	return on
+}
+
+// sessionFileEnv overrides where the session state is stored.
+const sessionFileEnv = "OMAKAIJU_SESSION_FILE"
+
+// noSessionEnv disables session saving and restoring entirely.
+const noSessionEnv = "OMAKAIJU_NO_SESSION"
+
+// SessionPath resolves the file the session state is saved to and restored
+// from. OMAKAIJU_SESSION_FILE names an explicit file and wins over the state
+// directory; otherwise $XDG_STATE_HOME/omakaiju/session.json is used, falling
+// back to $HOME/.local/state/omakaiju/session.json. A relative XDG_STATE_HOME
+// is ignored, as the base-directory spec requires. OMAKAIJU_NO_SESSION
+// disables the session and yields an empty path.
+func SessionPath() string {
+	if sessionDisabled() {
+		return ""
+	}
+	if path := strings.TrimSpace(os.Getenv(sessionFileEnv)); path != "" {
+		return path
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	if state := strings.TrimSpace(os.Getenv("XDG_STATE_HOME")); state != "" && filepath.IsAbs(state) {
+		return filepath.Join(state, "omakaiju", "session.json")
+	}
+	return filepath.Join(home, ".local", "state", "omakaiju", "session.json")
+}
+
+// sessionDisabled reads OMAKAIJU_NO_SESSION with the same bool-ish parsing as
+// the other switches: empty or false leaves the session on, true turns it
+// off, and an unparseable value is taken as a request to turn it off.
+func sessionDisabled() bool {
+	v := strings.TrimSpace(os.Getenv(noSessionEnv))
+	if v == "" {
+		return false
+	}
+	off, err := strconv.ParseBool(v)
+	if err != nil {
+		return true
+	}
+	return off
 }
 
 // bookmarksEnv is the environment variable that seeds the bookmarks overlay.

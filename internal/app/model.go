@@ -117,18 +117,22 @@ type Model struct {
 	// read in a command, so the overlay says it is loading instead of
 	// looking empty.
 	trashLoading bool
-	// trashEntries are the home trash entries the overlay lists, newest
-	// first as fs.ListTrashAt returns them.
-	trashEntries []fs.TrashEntry
+	// trashEntries are the rows the overlay lists: the home trash entries
+	// first, then each per-filesystem trash grouped under its root, plus one
+	// error row for a collection that could not be listed.
+	trashEntries []trashRow
 	trashCursor  int
 	// trashRoot is the home trash directory the current listing came from.
 	trashRoot string
+	// trashOtherRoots is how many per-filesystem trashes the listing found,
+	// so the empty confirmation can name the scope it will empty.
+	trashOtherRoots int
 	// trashGen identifies the current listing run. A listing that lands
 	// after the overlay closed or after a newer reload is stale and dropped.
 	trashGen int
-	// trashConfirmEmpty arms the second step of emptying the home trash
-	// from the overlay: the first Shift+E opens the question, the second
-	// confirms it, and Enter/Esc cancels.
+	// trashConfirmEmpty arms the second step of emptying the trashes from
+	// the overlay: the first Shift+E opens the question, the second confirms
+	// it, and Enter/Esc cancels.
 	trashConfirmEmpty bool
 
 	// propertiesActive pins the properties overlay open; it is modal like
@@ -147,6 +151,17 @@ type Model struct {
 	bookmarks          []config.Bookmark
 	bookmarksCursor    int
 	homeBookmarkHidden bool
+
+	// mountsActive pins the mounts overlay open; it is modal like the other
+	// overlays. mounts holds the mount table read when the overlay opened,
+	// mountsConfirm holds a mountpoint armed for unmounting, and mountsGen
+	// drops a listing that lands after the overlay closed or reloaded.
+	mountsActive  bool
+	mountsLoading bool
+	mounts        []fs.Mount
+	mountsCursor  int
+	mountsGen     int
+	mountsConfirm string
 
 	opResult string
 

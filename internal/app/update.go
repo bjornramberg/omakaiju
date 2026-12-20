@@ -539,7 +539,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.opErr = msg.err
 			return m, nil
 		}
-		m.trashEntries = msg.entries
+		m.trashOtherRoots = len(msg.collections)
+		m.trashEntries = trashRowsFromMsg(msg)
 		if m.trashCursor >= len(m.trashEntries) {
 			m.trashCursor = len(m.trashEntries) - 1
 		}
@@ -567,12 +568,13 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmds...)
 
 	case trashEmptyResultMsg:
-		if msg.err != nil {
-			m.opErr = fmt.Errorf("empty trash: %w", msg.err)
+		result, err := trashEmptyOutcome(msg)
+		if err != nil {
+			m.opErr = err
 			m.opResult = ""
 		} else {
 			m.opErr = nil
-			m.opResult = "trash emptied"
+			m.opResult = result
 		}
 		if m.trashActive {
 			m.trashGen++
@@ -604,6 +606,42 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.opResult = "trash emptied"
 		}
 		return m.quit()
+
+	case mountsListMsg:
+		if msg.gen != m.mountsGen {
+			return m, nil
+		}
+		m.mountsLoading = false
+		if msg.err != nil {
+			m.opErr = fmt.Errorf("mounts: %w", msg.err)
+			m.mounts = nil
+			m.mountsCursor = 0
+			return m, nil
+		}
+		m.mounts = msg.mounts
+		if m.mountsCursor >= len(m.mounts) {
+			m.mountsCursor = len(m.mounts) - 1
+		}
+		if m.mountsCursor < 0 {
+			m.mountsCursor = 0
+		}
+		return m, nil
+
+	case mountsUnmountMsg:
+		if msg.err != nil {
+			m.opErr = fmt.Errorf("unmount %s: %w", msg.mountpoint, msg.err)
+			m.opResult = ""
+		} else {
+			m.opErr = nil
+			m.opResult = "unmounted " + msg.mountpoint
+		}
+		if m.mountsActive {
+			m.mountsGen++
+			m.mountsLoading = true
+			m.mountsConfirm = ""
+			return m, mountsListCmd(m.mountsGen)
+		}
+		return m, nil
 
 	case pasteConflictsMsg:
 		return m.applyPasteConflicts(msg)

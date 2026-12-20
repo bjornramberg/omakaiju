@@ -2,42 +2,98 @@ package app
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/bjornramberg/omakaiju/internal/fs"
 
 	tea "charm.land/bubbletea/v2"
 )
 
-// openTrash opens the modal trash overlay and starts reading the home trash.
-// The listing is filesystem work that can stall on a slow mount, so it runs in
-// a command; the overlay shows a loading state until the receipt lands.
-//
-// Only the home trash is listed: the fs package does not walk the mount table
-// to find per-filesystem trashes, so there is no one directory that could
-// stand in for all of them.
+// trashRow is one drawable row of the trash overlay. A normal row wraps a
+// trash entry with the collection it belongs to; a collection that could not
+// be listed contributes one error row instead, which restore skips.
+type trashRow struct {
+	Root          string
+	Home          bool
+	Entry         fs.TrashEntry
+	CollectionErr error
+}
+
+// listAllTrashes and emptyAllTrashes are package seams so overlay tests can
+// exercise per-filesystem collections without touching the host's mounts.
+var (
+	listAllTrashes  = fs.ListAllTrashes
+	emptyAllTrashes = fs.EmptyAllTrashes
+)
+
+// mergeTrashCollections builds the overlay's rows: the home entries first
+// (labelled home), then each per-filesystem collection under its root in
+// discovery order. A collection with Err contributes one error row whose root
+// and reason are shown, and which restore skips.
+func mergeTrashCollections(homeRoot string, home []fs.TrashEntry, collections []fs.TrashCollection) []trashRow {
+	rows := make([]trashRow, 0, len(home))
+	for _, entry := range home {
+		rows = append(rows, trashRow{Root: homeRoot, Home: true, Entry: entry})
+	}
+	for _, collection := range collections {
+		if homeRoot != "" && collection.Root == homeRoot {
+			continue
+		}
+		if collection.Err != nil {
+			rows = append(rows, trashRow{Root: collection.Root, CollectionErr: collection.Err})
+			continue
+		}
+		for _, entry := range collection.Entries {
+			rows = append(rows, trashRow{Root: collection.Root, Entry: entry})
+		}
+	}
+	return rows
+}
+
+// trashRowsFromMsg applies a listing receipt, including a mount-table error
+// as its own error row so the home trash stays visible beside it.
+func trashRowsFromMsg(msg trashListMsg) []trashRow {
+	collections := msg.collections
+	if msg.collectionsErr != nil {
+		next := make([]fs.TrashCollection, 0, len(collections)+1)
+		next = append(next, collections...)
+		next = append(next, fs.TrashCollection{Err: msg.collectionsErr})
+		collections = next
+	}
+	return mergeTrashCollections(msg.root, msg.entries, collections)
+}
+
+// openTrash opens the modal trash overlay and starts reading the home trash
+// plus every per-filesystem trash discovered from the mount table. The listing
+// is filesystem work that can stall on a slow mount, so it runs in a command;
+// the overlay shows a loading state until the receipt lands.
 func (m Model) openTrash() (tea.Model, tea.Cmd) {
 	m.trashActive = true
 	m.trashEntries = nil
 	m.trashCursor = 0
 	m.trashLoading = true
 	m.trashConfirmEmpty = false
+	m.trashOtherRoots = 0
 	m.trashGen++
 	return m, trashListCmd(m.trashGen)
 }
 
-// trashListMsg reports the home trash listing the overlay shows. gen
-// identifies the listing run so a result that lands after the overlay closed
-// or a newer reload is dropped.
+// trashListMsg reports the trash listing the overlay shows: the home trash
+// plus every per-filesystem trash found from the mount table. gen identifies
+// the listing run so a result that lands after the overlay closed or a newer
+// reload is dropped.
 type trashListMsg struct {
-	gen     int
-	root    string
-	entries []fs.TrashEntry
-	err     error
+	gen            int
+	root           string
+	entries        []fs.TrashEntry
+	collections    []fs.TrashCollection
+	collectionsErr error
+	err            error
 }
 
-// trashListCmd resolves the home trash root and lists its entries off the
-// event loop. Reading info files and checking payloads are disk work that must
-// not block Update.
+// trashListCmd resolves the home trash root, lists its entries and lists every
+// per-filesystem trash off the event loop. Reading info files and checking
+// payloads are disk work that must not block Update.
 func trashListCmd(gen int) tea.Cmd {
 	return safeCmd("trash-read", func() tea.Msg {
 		root, err := fs.TrashRoot()
@@ -48,7 +104,14 @@ func trashListCmd(gen int) tea.Cmd {
 		if err != nil {
 			return trashListMsg{gen: gen, root: root, err: fmt.Errorf("trash %s: %w", root, err)}
 		}
-		return trashListMsg{gen: gen, root: root, entries: entries}
+		collections, collectionsErr := listAllTrashes()
+		return trashListMsg{
+			gen:            gen,
+			root:           root,
+			entries:        entries,
+			collections:    collections,
+			collectionsErr: collectionsErr,
+		}
 	})
 }
 
@@ -68,17 +131,56 @@ func restoreTrashCmd(entry fs.TrashEntry) tea.Cmd {
 	})
 }
 
-// trashEmptyResultMsg reports the outcome of emptying the home trash from the
-// overlay. Unlike the quit-time receipt it never ends the session.
+// trashEmptyResultMsg reports the outcome of emptying the home trash and the
+// per-filesystem trashes from the overlay. Unlike the quit-time receipt it
+// never ends the session.
 type trashEmptyResultMsg struct {
-	err error
+	homeErr   error
+	others    []fs.TrashEmptyResult
+	othersErr error
 }
 
-// trashEmptyCmd empties the home trash off the event loop for the overlay.
+// trashEmptyCmd empties the home trash and every per-filesystem trash off the
+// event loop for the overlay, in one command so the result is one receipt.
 func trashEmptyCmd() tea.Cmd {
 	return safeCmd("trash-empty-overlay", func() tea.Msg {
-		return trashEmptyResultMsg{err: fs.EmptyTrash()}
+		homeErr := fs.EmptyTrash()
+		others, othersErr := emptyAllTrashes()
+		return trashEmptyResultMsg{homeErr: homeErr, others: others, othersErr: othersErr}
 	})
+}
+
+// trashEmptyOutcome reduces an empty receipt to the result line or the error
+// shown in the overlay. The home-only case keeps its original wording.
+func trashEmptyOutcome(msg trashEmptyResultMsg) (string, error) {
+	if len(msg.others) == 0 && msg.othersErr == nil {
+		if msg.homeErr != nil {
+			return "", fmt.Errorf("empty trash: %w", msg.homeErr)
+		}
+		return "trash emptied", nil
+	}
+
+	successes := 0
+	var failures []string
+	if msg.homeErr != nil {
+		failures = append(failures, fmt.Sprintf("home (%s)", readableOpError(msg.homeErr)))
+	} else {
+		successes++
+	}
+	for _, result := range msg.others {
+		if result.Err != nil {
+			failures = append(failures, fmt.Sprintf("%s (%s)", result.Root, readableOpError(result.Err)))
+			continue
+		}
+		successes++
+	}
+	if msg.othersErr != nil {
+		failures = append(failures, fmt.Sprintf("mounts (%s)", readableOpError(msg.othersErr)))
+	}
+	if len(failures) > 0 {
+		return "", fmt.Errorf("empty trash: emptied %d, failed %d: %s", successes, len(failures), strings.Join(failures, ", "))
+	}
+	return fmt.Sprintf("emptied %d trashes", successes), nil
 }
 
 // trashCountMsg reports how many entries the home trash holds, for the quit

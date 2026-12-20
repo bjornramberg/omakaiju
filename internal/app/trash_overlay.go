@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/bjornramberg/omakaiju/internal/fs"
 	"github.com/bjornramberg/omakaiju/internal/ui"
 
 	tea "charm.land/bubbletea/v2"
@@ -12,7 +11,8 @@ import (
 
 // handleTrashOverlayKeys drives the trash overlay, modal like the fuzzy
 // finder and key list. The arrows walk the entries, r restores the selected
-// entry, Shift+E asks to empty the home trash, and Esc/q close the panel.
+// entry, Shift+E asks to empty the home trash and the per-filesystem trashes,
+// and Esc/q close the panel.
 //
 // Emptying is two steps: the first Shift+E only arms the question, and only a
 // second Shift+E empties the trash. Enter and Esc cancel the question, which
@@ -58,7 +58,13 @@ func (m Model) handleTrashOverlayKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.trashCursor < 0 || m.trashCursor >= len(m.trashEntries) {
 			return m, nil
 		}
-		entry := m.trashEntries[m.trashCursor]
+		row := m.trashEntries[m.trashCursor]
+		if row.CollectionErr != nil {
+			// An error row stands for a collection that could not be
+			// listed; there is no entry to restore, so skip it.
+			return m, nil
+		}
+		entry := row.Entry
 		if entry.Path == "" || entry.InfoPath == "" {
 			// An orphan payload has no record saying where it came from, so
 			// Restore has nothing to put back. Refuse plainly rather than
@@ -89,8 +95,58 @@ func (m *Model) closeTrash() {
 	m.trashEntries = nil
 	m.trashCursor = 0
 	m.trashRoot = ""
+	m.trashOtherRoots = 0
 	m.trashConfirmEmpty = false
 	m.trashGen++
+}
+
+// trashEmptyQuestion names what the armed confirm will empty: the home trash
+// alone when no per-filesystem trash was discovered, or the home trash and the
+// count of per-filesystem trashes.
+func (m Model) trashEmptyQuestion() string {
+	if m.trashOtherRoots > 0 {
+		return fmt.Sprintf("empty home trash and %d per-filesystem trashes permanently?", m.trashOtherRoots)
+	}
+	return "Empty the home trash?"
+}
+
+// wrapOverlayText breaks text on spaces so it fits width without relying on
+// lipgloss to wrap a styled line, which would change the panel's height. A
+// single word wider than width is end-truncated instead.
+func wrapOverlayText(text string, width int) []string {
+	if width < 1 {
+		width = 1
+	}
+	words := strings.Fields(text)
+	if len(words) == 0 {
+		return nil
+	}
+	var lines []string
+	current := ""
+	for _, word := range words {
+		if current == "" {
+			if ui.DisplayWidth(word) > width {
+				current = ui.TruncateEnd(word, width)
+			} else {
+				current = word
+			}
+			continue
+		}
+		if ui.DisplayWidth(current)+1+ui.DisplayWidth(word) <= width {
+			current += " " + word
+			continue
+		}
+		lines = append(lines, current)
+		if ui.DisplayWidth(word) > width {
+			current = ui.TruncateEnd(word, width)
+		} else {
+			current = word
+		}
+	}
+	if current != "" {
+		lines = append(lines, current)
+	}
+	return lines
 }
 
 // moveTrashCursor walks the listing, stopping at the edges rather than
@@ -222,12 +278,11 @@ func (m Model) renderTrashOverlay() string {
 	}
 
 	if m.trashConfirmEmpty {
-		question := ui.TruncateEnd("Empty the home trash?", contentWidth)
+		for _, line := range wrapOverlayText(m.trashEmptyQuestion(), contentWidth) {
+			lines = append(lines, m.theme.AccentText().Render(line))
+		}
 		armed := ui.TruncateEnd("press shift+e again to empty permanently", contentWidth)
-		lines = append(lines,
-			m.theme.AccentText().Render(question),
-			m.theme.StatusText().Render(armed),
-		)
+		lines = append(lines, m.theme.StatusText().Render(armed))
 	} else if m.opErr != nil {
 		msg := ui.TruncateEnd("Error: "+ui.SanitizeName(m.opErr.Error()), contentWidth)
 		lines = append(lines, m.theme.ErrorText().Render(msg))
@@ -264,16 +319,27 @@ func (m Model) renderTrashOverlay() string {
 		Render(strings.Join(lines, "\n"))
 }
 
-// renderTrashRow draws one trash entry on two rows: its payload name with the
-// selection marker, then its origin and deletion date. Splitting them keeps
-// both readable at the minimum width where a single line would have to cut
-// the origin to almost nothing.
-func (m Model) renderTrashRow(entry fs.TrashEntry, active bool, width int) []string {
-	name := ui.SanitizeName(entry.Name)
+// renderTrashRow draws one trash row. An error row is a single line naming
+// the collection and why it could not be listed. An entry takes two rows: its
+// payload name with the selection marker, then its collection label, origin
+// and deletion date. Splitting them keeps both readable at the minimum width
+// where a single line would have to cut the origin to almost nothing.
+func (m Model) renderTrashRow(row trashRow, active bool, width int) []string {
 	marker := "  "
 	if active {
 		marker = "▸ "
 	}
+	if row.CollectionErr != nil {
+		label := row.Root
+		if label == "" {
+			label = "trash roots"
+		}
+		text := marker + ui.SanitizeName(label) + ": " + ui.SanitizeName(row.CollectionErr.Error())
+		return []string{m.theme.ErrorText().Render(ui.TruncateEnd(text, width))}
+	}
+
+	entry := row.Entry
+	name := ui.SanitizeName(entry.Name)
 	nameText := marker + ui.TruncateName(name, width-2)
 	style := m.theme.FileItem()
 	if active {
@@ -288,6 +354,14 @@ func (m Model) renderTrashRow(entry fs.TrashEntry, active bool, width int) []str
 	} else {
 		origin = ui.SanitizeName(origin)
 	}
+	label := "home"
+	if !row.Home {
+		if row.Root != "" {
+			label = ui.SanitizeName(row.Root)
+		} else {
+			label = "trash"
+		}
+	}
 	date := ""
 	if !entry.DeletedAt.IsZero() {
 		date = entry.DeletedAt.Format("2006-01-02")
@@ -298,7 +372,6 @@ func (m Model) renderTrashRow(entry fs.TrashEntry, active bool, width int) []str
 	if avail < 1 {
 		avail = 1
 	}
-	tail := ""
 	datePart := ""
 	if date != "" {
 		datePart = "  " + date
@@ -308,12 +381,31 @@ func (m Model) renderTrashRow(entry fs.TrashEntry, active bool, width int) []str
 		// Too narrow for both; show the date on its own row below.
 		originBudget = avail
 	}
-	if orphan || entry.Path == "" {
-		tail = ui.TruncateEnd(origin, originBudget) + datePart
-	} else {
-		tail = ui.TrimPathLeft(origin, originBudget) + datePart
+	// Reserve room for the collection label, left-truncating a long root
+	// path so its tail (the .Trash directory) stays visible.
+	labelBudget := originBudget / 3
+	if labelBudget < 1 {
+		labelBudget = 1
 	}
-	second := m.theme.StatusText().Render(ui.TruncateEnd(indent+tail, width))
+	if ui.DisplayWidth(label) > labelBudget {
+		if row.Home || label == "home" {
+			label = ui.TruncateEnd(label, labelBudget)
+		} else {
+			label = ui.TrimPathLeft(label, labelBudget)
+		}
+	}
+	originBudget -= ui.DisplayWidth(label) + 2
+	if originBudget < 1 {
+		originBudget = 1
+	}
+	if ui.DisplayWidth(origin) > originBudget {
+		if orphan || entry.Path == "" {
+			origin = ui.TruncateEnd(origin, originBudget)
+		} else {
+			origin = ui.TrimPathLeft(origin, originBudget)
+		}
+	}
+	second := m.theme.StatusText().Render(ui.TruncateEnd(indent+label+"  "+origin+datePart, width))
 	return []string{first, second}
 }
 
