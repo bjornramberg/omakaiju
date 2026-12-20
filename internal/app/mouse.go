@@ -179,6 +179,9 @@ func (m Model) clickPane(x, y int) (tea.Model, tea.Cmd) {
 // on screen — unlike the left arrow, which works from where the pane is heading
 // — because the ".." row was drawn for the directory the user is looking at.
 func (m Model) goToParent(pane int) (tea.Model, tea.Cmd) {
+	if m.refuseWhileLoading(pane) {
+		return m, nil
+	}
 	parent := m.parentPath(pane)
 	if parent == "" {
 		return m, nil
@@ -196,6 +199,9 @@ func (m Model) openTarget(hit ui.Hit) (tea.Model, tea.Cmd) {
 	if hit.Row < 0 {
 		return m, nil
 	}
+	if m.refuseWhileLoading(hit.Pane) {
+		return m, nil
+	}
 	files := m.visibleFiles(hit.Pane)
 	if hit.Row >= len(files) {
 		return m, nil
@@ -204,7 +210,7 @@ func (m Model) openTarget(hit ui.Hit) (tea.Model, tea.Cmd) {
 	if entry.IsDir {
 		return m, m.beginLoad(hit.Pane, entry.Path)
 	}
-	return m, openCmd(entry.Path, entry.Name)
+	return m.startOpen(entry)
 }
 
 // wheelPane scrolls the listing under the pointer by one notch. It never

@@ -187,8 +187,8 @@ func TestPasteMarksInOwnDirectoryKeepsMarks(t *testing.T) {
 
 	m, _ = pasteNow(t, m)
 
-	if m.opResult != "already in this directory" {
-		t.Errorf("opResult = %q, want %q", m.opResult, "already in this directory")
+	if m.opResult != "already in this directory (from marks)" {
+		t.Errorf("opResult = %q, want %q", m.opResult, "already in this directory (from marks)")
 	}
 	if len(m.marked) != 1 {
 		t.Errorf("marked = %d, want the marks kept for a paste elsewhere", len(m.marked))

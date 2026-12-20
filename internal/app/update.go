@@ -146,6 +146,12 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.path != m.targetPath(msg.pane) {
 			return m, nil
 		}
+		// An explicit refresh's acknowledgement is cleared by the listing
+		// receipt that answers it, whether the load succeeded or failed. A
+		// different status line — an operation result, say — is left alone.
+		if m.opResult == refreshNotice(msg.path) {
+			m.opResult = ""
+		}
 		if msg.err != nil {
 			// The listing never arrived, so the path is not committed. The
 			// header keeps naming the directory whose rows are on screen,
@@ -288,6 +294,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			marks := m.copyMarks
 			skipped := m.copySkipped
 			replaced := m.copyReplaced
+			source := m.copySource
 			m.finishCopy()
 			verb := "copied"
 			failures := []opFailure{{name: name, path: path, err: msg.err}}
@@ -308,6 +315,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.recordOpResult(fileOpMsg{
 				verb:      verb,
+				source:    source,
 				succeeded: done,
 				failures:  failures,
 				clipboard: clipboard,
@@ -323,6 +331,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			marks := m.copyMarks
 			skipped := m.copySkipped
 			replaced := m.copyReplaced
+			source := m.copySource
 			warns := msg.copier.MetaWarnings()
 			unkept := countUnkept(warns)
 			m.finishCopy()
@@ -336,6 +345,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				debugLogWarnings("move", warnErrors(warns))
 				m.recordOpResult(fileOpMsg{
 					verb:       "moved",
+					source:     source,
 					succeeded:  moved,
 					failures:   failures,
 					marks:      marks,
@@ -347,6 +357,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			debugLogWarnings("copy", warnErrors(warns))
 			m.recordOpResult(fileOpMsg{
 				verb:       "copied",
+				source:     source,
 				succeeded:  files,
 				failures:   copierFailures(msg.copier),
 				skipped:    skipped,

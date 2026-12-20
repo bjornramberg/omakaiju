@@ -122,8 +122,10 @@ func (t TopBar) Render() string {
 	path := t.Theme.PathText().Render(TrimPathLeft(SanitizeName(t.Path), budget))
 	// The hostname is system data, not app text: os.Hostname() can carry
 	// bytes a terminal would act on, so it is sanitised like the path beside
-	// it rather than rendered raw.
-	host := t.Theme.StatusText().Render(SanitizeName(hostname))
+	// it rather than rendered raw. The dot before it is a separator in the
+	// same muted role, so the name reads as a labelled cell instead of a
+	// stray word floating at the bar's right edge.
+	host := t.Theme.StatusText().Render("· " + SanitizeName(hostname))
 
 	// Path stays ahead of the hostname: when the bar is too narrow, the host is
 	// the cell that gives way because it is the least specific of the three.

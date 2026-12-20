@@ -28,7 +28,9 @@ func ArchiveLines(entries []fs.ArchiveEntry, truncated bool, theme config.Theme,
 			style = theme.FileItemDir()
 		}
 
-		icon := icons.ForFile(e.Name)
+		// Archive members carry no permission bits in the listing, so the
+		// zero mode leaves the icon to the extension lookup.
+		icon := icons.ForFile(e.Name, 0)
 		if e.IsDir {
 			icon = icons.ForDir()
 		}

@@ -59,8 +59,8 @@ func TestRenameOnlyMoveReportsImmediately(t *testing.T) {
 	if m.opErr != nil {
 		t.Fatalf("the move was reported as an error: %v", m.opErr)
 	}
-	if m.opResult != "moved 1 file(s)" {
-		t.Errorf("opResult = %q, want %q", m.opResult, "moved 1 file(s)")
+	if m.opResult != "moved 1 file(s) (from marks)" {
+		t.Errorf("opResult = %q, want %q", m.opResult, "moved 1 file(s) (from marks)")
 	}
 	if _, err := os.Stat(filepath.Join(dst, "alpha.txt")); err != nil {
 		t.Errorf("the file did not arrive at the destination: %v", err)

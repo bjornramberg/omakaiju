@@ -21,6 +21,7 @@ func (m *Model) finishCopy() {
 	m.copyMarks = nil
 	m.copySkipped = 0
 	m.copyReplaced = 0
+	m.copySource = ""
 	m.copyGen++
 }
 
@@ -56,6 +57,7 @@ func (m Model) cancelCopy() (tea.Model, tea.Cmd) {
 
 	marks := m.copyMarks
 	clipboard := m.copyClipboard
+	source := m.copySource
 
 	// Signal the abort before returning to the loop, so the step stops as
 	// soon as it looks at the flag rather than copying another chunk first.
@@ -71,7 +73,7 @@ func (m Model) cancelCopy() (tea.Model, tea.Cmd) {
 	m.finishCopy()
 	m.restoreClipboard(clipboard)
 
-	m.opResult = verb + " cancelled"
+	m.opResult = verb + " cancelled" + sourceSuffix(source)
 	if len(marks) > 0 {
 		// Checking which marked sources are still on disk is a stat per
 		// marked entry. It runs in a command; the receipt puts back the
@@ -193,10 +195,10 @@ func pasteCopyCmd(files []fs.Entry, dstDir string, gen int, clipboard *Clipboard
 			for _, f := range files {
 				srcs = append(srcs, f.Path)
 			}
-			return startCopyCmd(srcs, dstDir, gen, clipboard, skipped, replaced)()
+			return startCopyCmd(srcs, dstDir, gen, clipboard, skipped, replaced, pasteSourceClipboard)()
 		}
 
-		msg := fileOpMsg{verb: "pasted", clipboard: clipboard, skipped: skipped, replaced: replaced}
+		msg := fileOpMsg{verb: "pasted", source: pasteSourceClipboard, clipboard: clipboard, skipped: skipped, replaced: replaced}
 		var warns []fs.MetaWarning
 		for _, f := range files {
 			dst := filepath.Join(dstDir, f.Name)

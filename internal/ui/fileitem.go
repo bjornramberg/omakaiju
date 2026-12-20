@@ -46,7 +46,7 @@ func (f FileItem) Render() string {
 		icon = icons.ForDir()
 		style = f.Theme.FileItemDir()
 	} else {
-		icon = icons.ForFile(f.Entry.Name)
+		icon = icons.ForFile(f.Entry.Name, f.Entry.Mode)
 		style = f.Theme.FileItem()
 	}
 
@@ -67,10 +67,13 @@ func (f FileItem) Render() string {
 		icon = icons.Glyph(icons.LinkIcon)
 	}
 
-	// Fixed-width marker column so marked and unmarked rows stay aligned.
+	// Fixed-width marker column so marked and unmarked rows stay aligned. The
+	// diamond is a single cell like the cursor's arrow, so the column never
+	// widens and the two shapes read as one visual language: the arrow says
+	// where you are, the diamond says what you picked.
 	marker := " "
 	if f.Marked {
-		marker = f.Theme.AccentText().Render("*")
+		marker = f.Theme.AccentText().Render("◆")
 	}
 
 	if f.Active {

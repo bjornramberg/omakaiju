@@ -15,6 +15,18 @@ func fileEntry(name string, size int64, mode os.FileMode) fs.Entry {
 	return fs.Entry{Name: name, Path: "/tmp/" + name, Size: size, Mode: mode}
 }
 
+// cellIndex reports the display cell where sub first appears in s, unlike
+// strings.Index which counts bytes. Multi-byte glyphs — the marker diamond,
+// the Nerd Font icons — occupy one cell but several bytes, so a byte index
+// would make a marked row look shifted against an unmarked one.
+func cellIndex(s, sub string) int {
+	i := strings.Index(s, sub)
+	if i < 0 {
+		return -1
+	}
+	return DisplayWidth(s[:i])
+}
+
 func dirEntry(name string) fs.Entry {
 	return fs.Entry{
 		Name:  name,
@@ -65,6 +77,71 @@ func TestFileItemShowsExecutableBits(t *testing.T) {
 	row := NewFileItem(fileEntry("script.sh", 2048, 0o755), false, false, theme, 80)
 	if !strings.Contains(stripANSI(row.Render()), "-rwxr-xr-x") {
 		t.Errorf("expected executable permissions, got %q", stripANSI(row.Render()))
+	}
+}
+
+// The marker is a diamond, a single-cell shape like the focused pane's
+// cursor arrow, so the two read as one visual language instead of the mark
+// drifting into ASCII.
+func TestFileItemMarkedRowShowsDiamond(t *testing.T) {
+	theme := config.DefaultTheme()
+	entry := fileEntry("a.txt", 999, 0o644)
+
+	marked := stripANSI(NewFileItem(entry, false, true, theme, 80).Render())
+	plain := stripANSI(NewFileItem(entry, false, false, theme, 80).Render())
+
+	if !strings.Contains(marked, "◆") {
+		t.Errorf("a marked row should show the diamond marker, got %q", marked)
+	}
+	if strings.Contains(plain, "◆") {
+		t.Errorf("an unmarked row should show no marker, got %q", plain)
+	}
+	if got := DisplayWidth(marked); got != 80 {
+		t.Errorf("marked row width %d, want 80", got)
+	}
+}
+
+// An executable file shows the exec glyph; a plain file keeps its type icon
+// and a directory keeps the folder glyph.
+func TestFileItemExecIcon(t *testing.T) {
+	theme := config.DefaultTheme()
+
+	script := stripANSI(NewFileItem(fileEntry("build", 10, 0o755), false, false, theme, 80).Render())
+	if !strings.Contains(script, icons.ExecIcon) {
+		t.Errorf("an executable should show the exec icon, got %q", script)
+	}
+
+	plain := stripANSI(NewFileItem(fileEntry("notes.txt", 10, 0o644), false, false, theme, 80).Render())
+	if strings.Contains(plain, icons.ExecIcon) {
+		t.Errorf("a non-executable should not show the exec icon, got %q", plain)
+	}
+
+	dir := stripANSI(NewFileItem(dirEntry("subdir"), false, false, theme, 80).Render())
+	if strings.Contains(dir, icons.ExecIcon) {
+		t.Errorf("a directory should not show the exec icon, got %q", dir)
+	}
+	if !strings.Contains(dir, icons.DirIcon) {
+		t.Errorf("a directory should keep the folder icon, got %q", dir)
+	}
+}
+
+// The exec glyph sits in the icon column, so executable and non-executable
+// rows must place their names and details in the same columns.
+func TestFileItemExecIconKeepsAlignment(t *testing.T) {
+	theme := config.DefaultTheme()
+	const width = 80
+
+	exec := fs.Entry{Name: "build", Path: "/tmp/build", Size: 999, Mode: 0o755}
+	plain := fs.Entry{Name: "a.txt", Path: "/tmp/a.txt", Size: 999, Mode: 0o644}
+
+	execOut := stripANSI(NewFileItem(exec, false, false, theme, width).Render())
+	plainOut := stripANSI(NewFileItem(plain, false, false, theme, width).Render())
+
+	if got, want := strings.Index(execOut, "build"), strings.Index(plainOut, "a.txt"); got != want {
+		t.Errorf("executable name at %d, want %d to match other rows", got, want)
+	}
+	if got, want := detailStart(t, execOut, "-rwxr-xr-x"), detailStart(t, plainOut, "-rw-r--r--"); got != want {
+		t.Errorf("executable details at %d, want %d", got, want)
 	}
 }
 
@@ -176,8 +253,8 @@ func TestFileItemMarkedRowsAlign(t *testing.T) {
 	plain := stripANSI(NewFileItem(entry, false, false, theme, 80).Render())
 	marked := stripANSI(NewFileItem(entry, false, true, theme, 80).Render())
 
-	sizeAt := strings.Index(plain, "43MB")
-	markedAt := strings.Index(marked, "43MB")
+	sizeAt := cellIndex(plain, "43MB")
+	markedAt := cellIndex(marked, "43MB")
 	if sizeAt < 0 || markedAt < 0 {
 		t.Fatalf("expected the size in both rows: %q / %q", plain, marked)
 	}
@@ -233,15 +310,16 @@ func TestReadDirCarriesMode(t *testing.T) {
 // iconsIconForTest returns the icon the row would use for a plain file, so the
 // width budget matches what Render actually spends.
 func iconsIconForTest() string {
-	return icons.ForFile("x.txt")
+	return icons.ForFile("x.txt", 0)
 }
 
 // detailStart is where the size column begins, which must be identical for every
 // row regardless of how long the name is. The size column sits to the left of
-// the permission string by a fixed amount.
+// the permission string by a fixed amount. The position is measured in display
+// cells so multi-byte glyphs in the row do not skew it.
 func detailStart(t *testing.T, out, perms string) int {
 	t.Helper()
-	i := strings.Index(out, perms)
+	i := cellIndex(out, perms)
 	if i < 0 {
 		t.Fatalf("no %q in row: %q", perms, out)
 	}
@@ -317,6 +395,25 @@ func TestFileItemMarkedRowAlignsWithOthers(t *testing.T) {
 
 	if marked != base {
 		t.Errorf("marked row details at %d, want %d", marked, base)
+	}
+}
+
+// A marked row must keep the unmarked rows' detail column. The marker is a
+// three-byte glyph in a one-cell column, so the position is compared in
+// display cells, not bytes.
+func TestFileItemMarkedRowKeepsDetailColumn(t *testing.T) {
+	theme := config.DefaultTheme()
+	const width = 80
+
+	entry := fs.Entry{Name: "a.txt", Path: "/tmp/a.txt", Size: 999, Mode: 0o644}
+	plainOut := stripANSI(NewFileItem(entry, false, false, theme, width).Render())
+	markedOut := stripANSI(NewFileItem(entry, false, true, theme, width).Render())
+
+	if got, want := cellIndex(markedOut, "-rw-r--r--"), cellIndex(plainOut, "-rw-r--r--"); got != want {
+		t.Errorf("marked permissions at cell %d, want %d", got, want)
+	}
+	if got, want := cellIndex(markedOut, "a.txt"), cellIndex(plainOut, "a.txt"); got != want {
+		t.Errorf("marked name at cell %d, want %d", got, want)
 	}
 }
 

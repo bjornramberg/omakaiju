@@ -51,6 +51,19 @@ func TestTopBarPinsHostnameRight(t *testing.T) {
 	}
 }
 
+// The hostname is not a stray word at the bar's edge: a muted dot separates
+// it from whatever sits to its left, in the bar's own cell convention.
+func TestTopBarHostnameHasSeparator(t *testing.T) {
+	bar := NewTopBar(80, config.DefaultTheme())
+	bar.Path = "/home/user/projects/omakaiju"
+	bar.Host = "runner-host"
+
+	title := topBarTitle(t, bar)
+	if !strings.Contains(title, "· runner-host") {
+		t.Errorf("hostname should be preceded by the dot separator: %q", title)
+	}
+}
+
 func TestTopBarDropsHostnameBeforePath(t *testing.T) {
 	bar := NewTopBar(34, config.DefaultTheme())
 	bar.Path = "/home/user/projects"

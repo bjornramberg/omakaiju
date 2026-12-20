@@ -86,6 +86,28 @@ type fileOpMsg struct {
 	// clipboard is the paste selection the batch consumed. A failed paste
 	// re-arms it for the same reason.
 	clipboard *Clipboard
+	// source names where a paste's selection came from: "marks" for a marked
+	// set, "clipboard" for a yanked entry. The result says so, because the
+	// same paste key moves or copies depending on what is staged, and what is
+	// staged is otherwise invisible once the run starts. Other operations
+	// leave it empty.
+	source string
+}
+
+// pasteSourceMarks and pasteSourceClipboard are the names the paste branches
+// carry into their result lines.
+const (
+	pasteSourceMarks     = "marks"
+	pasteSourceClipboard = "clipboard"
+)
+
+// sourceSuffix renders the paste source for a result line, or the empty
+// string for operations that have no source to name.
+func sourceSuffix(source string) string {
+	if source == "" {
+		return ""
+	}
+	return " (from " + source + ")"
 }
 
 // result renders the line shown in the bottom bar. Failures are sorted by
@@ -96,7 +118,7 @@ func (msg fileOpMsg) result() string {
 		return msg.text
 	}
 	if len(msg.failures) == 0 && msg.skipped == 0 && msg.replaced == 0 && msg.succeeded == 1 && msg.name != "" {
-		return msg.verb + " " + msg.name
+		return msg.verb + " " + msg.name + sourceSuffix(msg.source)
 	}
 
 	var parts []string
@@ -121,7 +143,11 @@ func (msg fileOpMsg) result() string {
 	if msg.unkeptMeta > 0 {
 		parts = append(parts, fmt.Sprintf("metadata not kept on %d", msg.unkeptMeta))
 	}
-	return strings.Join(parts, ", ")
+	line := strings.Join(parts, ", ")
+	if line == "" {
+		return ""
+	}
+	return line + sourceSuffix(msg.source)
 }
 
 // readableOpError strips the noisy prefix os.LinkError and os.PathError add
