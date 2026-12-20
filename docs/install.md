@@ -16,7 +16,7 @@ To pin a version instead of taking the latest:
 curl -fsSL https://raw.githubusercontent.com/bjornramberg/omakaiju/main/install.sh | sh -s -- v0.13.0
 ```
 
-The version can also be given as `OMAKAIJU_VERSION=v0.13.0`, and `OMAKAIJU_PREFIX` chooses where it is installed (`~/.local` by default).
+The version can also be given as `OMAKAIJU_VERSION=v0.13.0`, and `OMAKAIJU_PREFIX` chooses where it is installed (`~/.local` by default). `OMAKAIJU_BASE_URL` points the installer at a mirror or test server instead of GitHub; it must use `https://` (loopback `http://` addresses are accepted for tests), and the signature still has to check out against the key pinned in the script.
 
 ### Verifying a release
 
@@ -35,7 +35,7 @@ published before v0.13.0 carry no signature; they can still be installed,
 but only when asked for explicitly:
 
 ```bash
-OMAKAIJU_ALLOW_UNSIGNED=1 curl -fsSL https://raw.githubusercontent.com/bjornramberg/omakaiju/main/install.sh | sh -s -- v0.12.0
+curl -fsSL https://raw.githubusercontent.com/bjornramberg/omakaiju/main/install.sh | env OMAKAIJU_ALLOW_UNSIGNED=1 sh -s -- v0.12.0
 ```
 
 ### System Requirements

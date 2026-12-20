@@ -53,6 +53,22 @@ PREFIX="${OMAKAIJU_PREFIX:-$HOME/.local}"
 # binary.
 BASE_URL="${OMAKAIJU_BASE_URL:-https://github.com/$REPO/releases}"
 
+# Plain HTTP would let anyone on the path swap the tarball and its signature
+# before either is checked. Loopback is the exception: a test server on this
+# machine is not exposed to the network, and the installer tests serve their
+# fixture release over http://127.0.0.1. Everything else has to be HTTPS.
+case "$BASE_URL" in
+  https://*)
+    ;;
+  http://127.0.0.1*|http://localhost*|http://\[::1\]*)
+    ;;
+  *)
+    echo "error: OMAKAIJU_BASE_URL must start with https:// (got: $BASE_URL)." >&2
+    echo "       Refusing to download over an insecure connection." >&2
+    exit 1
+    ;;
+esac
+
 if [ -n "$VERSION" ]; then
   # The release tags carry a leading "v" (v0.10.0), while users naturally
   # type 0.10.0 -- and /releases/download/0.10.0/... does not exist. Accept
@@ -415,11 +431,27 @@ download() {
 download "$TARBALL_URL" "$TMPDIR_DL/$TARBALL" "linux/$ARCH build ($TARBALL)"
 download "$CHECKSUMS_URL" "$TMPDIR_DL/checksums.txt" "checksums.txt"
 # The signature is optional in the sense that an old release may not have
-# one, but its absence has to be noticed rather than passed over.
-if ! curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors \
+# one, but its absence has to be noticed rather than passed over. Only a
+# 404 means the release carries no signature; any other failure (a 500 or
+# another HTTP error, a refused connection, a truncated transfer) is not
+# consent to fall through to the unsigned branch, because the user did not
+# opt out of a check that never ran.
+if ! sig_code="$(curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors \
     -o "$TMPDIR_DL/checksums.txt.sig" -w '%{http_code}' "$SIGNATURE_URL" \
-    2>"$TMPDIR_DL/curl.err" >/dev/null; then
-  rm -f "$TMPDIR_DL/checksums.txt.sig"
+    2>"$TMPDIR_DL/curl.err")"; then
+  case "$sig_code" in
+    404)
+      rm -f "$TMPDIR_DL/checksums.txt.sig"
+      ;;
+    *)
+      rm -f "$TMPDIR_DL/checksums.txt.sig"
+      step_fail "could not fetch the release signature"
+      echo "error: could not fetch the release signature ($SIGNATURE_URL)." >&2
+      echo "       The signature could not be fetched and nothing was installed." >&2
+      sed 's/^/       /' "$TMPDIR_DL/curl.err" >&2 || true
+      exit 1
+      ;;
+  esac
 fi
 
 step_done "fetched $BIN_NAME $FETCH_WHAT ($(file_size "$TMPDIR_DL/$TARBALL"))"
@@ -460,8 +492,10 @@ verify_signature() {
 # The releases published before signing carry no signature. They can still be
 # installed, but only when the user says so: a release that has no signature
 # is not authenticated, and pretending otherwise would make the check theatre.
+SIGNED=0
 if [ -f "$TMPDIR_DL/checksums.txt.sig" ]; then
   verify_signature
+  SIGNED=1
   step_done "the release is signed by the project's key"
 elif [ "${OMAKAIJU_ALLOW_UNSIGNED:-}" = "1" ]; then
   step_warn "the release is unsigned; OMAKAIJU_ALLOW_UNSIGNED=1, so installing unchecked"
@@ -500,11 +534,32 @@ if ! ( cd "$TMPDIR_DL" && grep -F -- "$TARBALL" checksums.txt | sha256sum -c - )
   sed 's/^/       /' "$TMPDIR_DL/sha256sum.out" >&2 || true
   exit 1
 fi
-step_done "the download matches the signed checksums"
+# The digest names the exact bytes the checksum check accepted, so the
+# outcome line says what was verified instead of only that something was.
+TARBALL_SHA256="$(sha256sum "$TMPDIR_DL/$TARBALL" | cut -d' ' -f1)"
+if [ "$SIGNED" = 1 ]; then
+  step_done "the download matches the signed checksums (sha256 $TARBALL_SHA256)"
+else
+  step_warn "the checksums matched but were NOT signed (sha256 $TARBALL_SHA256)"
+fi
 
 step_start "installing $BIN_NAME"
 
-tar xzf "$TMPDIR_DL/$TARBALL" -C "$TMPDIR_DL" "$BIN_NAME"
+# Extract into a fresh directory and only ever install a regular file from
+# it: a tarball member that is a symlink could point at something already on
+# this machine, and the installer would copy that instead of the release's
+# binary.
+mkdir "$TMPDIR_DL/extract"
+if ! tar xzf "$TMPDIR_DL/$TARBALL" -C "$TMPDIR_DL/extract" "$BIN_NAME"; then
+  step_fail "could not extract $BIN_NAME from $TARBALL"
+  echo "error: could not extract $BIN_NAME from $TARBALL." >&2
+  exit 1
+fi
+if [ ! -f "$TMPDIR_DL/extract/$BIN_NAME" ] || [ -L "$TMPDIR_DL/extract/$BIN_NAME" ]; then
+  step_fail "$TARBALL does not carry a regular $BIN_NAME file"
+  echo "error: $TARBALL does not carry a regular $BIN_NAME file; refusing to install a symlink." >&2
+  exit 1
+fi
 
 mkdir -p "$PREFIX/bin"
 
@@ -514,7 +569,7 @@ mkdir -p "$PREFIX/bin"
 # with nothing.
 STAGED="$PREFIX/bin/.${BIN_NAME}.new.$$"
 
-if ! install -m 0755 "$TMPDIR_DL/$BIN_NAME" "$STAGED"; then
+if ! install -m 0755 "$TMPDIR_DL/extract/$BIN_NAME" "$STAGED"; then
   step_fail "could not write to $PREFIX/bin"
   echo "error: could not write to $PREFIX/bin. Check the permissions." >&2
   exit 1

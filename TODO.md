@@ -18,26 +18,14 @@ Nothing here is private: no keys, no secrets, no paths from anyone's machine.
 
 ## Open issues
 
-These three are the canonical tracking for their topics. Everything below is
-the un-numbered remainder; when an item below grows teeth, it should become
-an issue like these rather than living here.
+#49 and #54 are done in batch-4/batch-5 (pending merge). #79 remains open.
+The un-numbered remainder below grew numbers in the same cleanup: the
+security findings are #101–#111, extraction is #95.
 
-* **#49 — the installer must only install what it verified** (security).
-  Still open, and narrower than it reads. Remaining: a tarball member that is
-  a symlink is still not refused (that was #50, closed as "folded into #49"
-  without the fix landing); a failed signature download is still treated as
-  "no signature" instead of failing closed, with 404 undistinguished from a
-  network failure; the base URL is not HTTPS-only; the unsigned opt-out is
-  still a full bypass and the docs example sets it on `curl` instead of the
-  shell; the success line claims signed checksums even when nothing was
-  signed, and no SHA-256 is shown. The GoReleaser half of #49 belongs to #54.
-* **#54 — the release pipeline still fetches its tooling at run time**
-  (security). The signing key is no longer handed to a fetched tool: signing
-  happens in its own step with the runner's `openssl`. Remaining: GoReleaser
-  is still resolved by tag (`version: v2.19.0`), not pinned by digest, with
-  no cosign/Sigstore requirement — or it leaves the build path entirely;
-  and `ci.yml` still runs `govulncheck`/`staticcheck` by `@latest` while
-  `make check` pins both and only the release workflow calls it.
+* **#49 — the installer must only install what it verified** (security). Done in batch-5: fail-closed signature fetch (only 404 reaches the unsigned branch), symlink-member refusal (the unfixed #50 half), HTTPS-only base URL with a loopback test seam, honest signed/unsigned wording with the tarball SHA-256, and the docs example applying the opt-out to `sh`. The unsigned opt-out itself stays, but can no longer be entered by accident through a network failure.
+
+* **#54 — the release pipeline still fetches its tooling at run time** (security). Done: batch-4 made CI call the pinned `make vuln`/`make static`; batch-5 replaced the goreleaser-action with a direct tarball download pinned by SHA-256 (`ebc3194a…`, fail-closed) for v2.19.0. Cosign/Sigstore was not adopted — digest pinning plus the existing publish-job signature verification covers the hole; dropping GoReleaser for plain `go build` remains possible later.
+
 * **#79 — compression and decompression** (enhancement wanted; no label yet).
   Preview listing already works for `.zip`, `.tar`, `.tar.gz`/`.tgz` within
   the existing entry and byte budgets. Remaining: `.tar.xz` and `.rar` (and
@@ -189,11 +177,8 @@ page/home/end navigation and mouse support are done.)
 1. **Quick, safe wins.** Done in batch-4 (#96–#100), including CI calling the
    pinned `make vuln`/`make static` instead of `@latest` (the small half
    of #54). Remaining in this batch: nothing.
-2. **Installer and release (#49, #54).** Fail-closed signature fetch,
-   symlink-member refusal, HTTPS-only base URL, honest success wording with
-   the SHA-256; then decide the GoReleaser question — pin its tarball by
-   digest and require verification, or build the two binaries with `go build`
-   directly and drop the fetched tool from the path.
+2. **Installer and release (#49, #54).** Done in batch-5 (installer) and
+   batch-4 (CI pins). GoReleaser is pinned by SHA-256 rather than removed.
 3. **App robustness.** FIFO-safe readers, sanitised crash reports, real
    terminal restore, long-name trashing, copy queue cap with per-entry
    failures, then the async work (cancellable preview/fuzzy, no blocking

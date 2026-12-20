@@ -67,14 +67,28 @@ jobs:
 
       # Build the artifacts, but do not publish them and do not sign them:
       # the signing key is not here, and it must not be.
+      #
+      # GoReleaser is downloaded and checked by digest instead of run through
+      # an action pinning a tag: a tag can be moved to different bytes after
+      # publication, while the SHA-256 names exactly the tarball this
+      # workflow was tested with. When bumping, update the version and the
+      # digest together from that release's checksums.txt. The archive is
+      # linux/amd64, which is what the ubuntu-latest runner is.
       - name: Build the artifacts
-        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
-        with:
-          distribution: goreleaser
-          version: v2.19.0
-          args: release --clean --skip=publish,sign
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          version="v2.19.0"
+          tarball="goreleaser_Linux_x86_64.tar.gz"
+          sha256="ebc3194ad1d1b1787614405285a0039665cd4c5bd3305215a1b201600f90630b"
+          curl -fsSL --retry 3 --retry-delay 2 \
+            -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/goreleaser/goreleaser/releases/download/$version/$tarball"
+          echo "$sha256  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/goreleaser-bin"
+          tar xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP/goreleaser-bin"
+          "$RUNNER_TEMP/goreleaser-bin/goreleaser" release --clean --skip=publish,sign
 
       - name: Upload the artifacts for the publishing job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
