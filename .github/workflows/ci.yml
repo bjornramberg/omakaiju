@@ -25,10 +25,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
-        uses: actions/setup-go@v7.1.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
@@ -50,6 +50,11 @@ jobs:
 
       - name: Vet
         run: make lint
+
+      # The workflow files are code too. Lint them with the version pinned in
+      # the Makefile so CI and a local `make actionlint` agree.
+      - name: Lint workflows (actionlint)
+        run: make actionlint
 
       - name: Test
         run: make test
@@ -86,16 +91,19 @@ jobs:
         run: GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath ./...
 
       # Known vulnerabilities in the standard library and in the modules we
-      # depend on. The tool is downloaded on the fly, so allow it time.
+      # depend on. The tool version is pinned in the Makefile so CI and a
+      # local `make vuln` run the same scan; it downloads on the fly, so allow
+      # it time.
       - name: Vulnerability scan (govulncheck)
-        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+        run: make vuln
         timeout-minutes: 15
 
       # staticcheck finds real issues — unused code, dead assignments, and
       # the class of bug the compiler does not catch. The tree is clean, so
-      # this is a gate: a finding fails CI.
+      # this is a gate: a finding fails CI. Pinned in the Makefile like the
+      # scan above.
       - name: Staticcheck
-        run: go run honnef.co/go/tools/cmd/staticcheck@latest ./...
+        run: make static
         timeout-minutes: 10
 
       - name: Shellcheck installer
@@ -110,7 +118,7 @@ jobs:
 
       - name: Upload binary artifact
         if: github.event_name == 'push'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: omakaiju-linux-binary
           path: omakaiju

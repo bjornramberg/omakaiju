@@ -45,7 +45,7 @@ omakaiju is built around three things you already know:
 Everything else is a **Shift + letter** combination: `Shift+C` copies, `Shift+V` pastes, `Shift+D` deletes, `Shift+F` filters the listing. The complete table lives in the [Keybindings](docs/keybindings.md) page.
 
 ```
-Shift+K:keys   q:quit
+shift+k:keys  q:quit
 ```
 
 See [Usage](docs/usage.md) for focus cues, the mouse, the `..` row, Omarchy integration, and theming.
@@ -60,6 +60,7 @@ See [Usage](docs/usage.md) for focus cues, the mouse, the `..` row, Omarchy inte
 * [Architecture](docs/architecture.md) — performance, previews, file-safety invariants, the debug pane.
 * [Destructive actions](docs/destructive-actions.md) — the project rule for confirming deletes, replacements, and trash.
 * [Security](docs/security.md) — the signing model, trust root, and key locations.
+* [Security policy](SECURITY.md) — how to report a vulnerability privately.
 * [Development](docs/development.md) — make targets, version stamping, and fuzzing.
 
 ## License

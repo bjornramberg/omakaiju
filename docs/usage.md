@@ -10,7 +10,7 @@ omakaiju is built around three things you already know:
 Everything else is a **Shift + letter** combination: `Shift+C` copies, `Shift+V` pastes, `Shift+D` deletes, `Shift+F` filters the listing. The complete table lives in the [Keybindings](keybindings.md) page.
 
 ```
-Shift+K:keys   q:quit
+shift+k:keys  q:quit
 ```
 
 ### Which pane has the focus

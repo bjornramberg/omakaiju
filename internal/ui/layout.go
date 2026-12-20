@@ -27,9 +27,15 @@ const (
 // squeezing them below that. Below MinWidth even two panes cannot show a name,
 // so a placeholder is shown instead of letting Lipgloss produce undefined
 // output from zero or negative dimensions.
+//
+// MinHeight leaves room for one listing row in a pane that also carries its
+// ".." row and no status line. The top and bottom bars take 6 rows; inside a
+// pane the border and padding take 4, the path header and its blank line take
+// 2, the parent row takes 1, and one filename takes the last, so 6 + 4 + 2 +
+// 1 + 1 = 14. Anything shorter would show a pane with no entry in it.
 const (
 	MinWidth  = 2 * minReadablePaneWidth
-	MinHeight = 10
+	MinHeight = 14
 )
 
 type Layout struct {

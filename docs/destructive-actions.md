@@ -41,5 +41,5 @@ question and the overwrite/skip/keep-both choices. The two-line rendering is
 `BottomBar.confirmContent` in `internal/ui/bottombar.go`.
 
 The minimum terminal size is `ui.MinWidth` / `ui.MinHeight` (currently 44 by
-10). Tests use those constants or the literal width so a layout change that
+14). Tests use those constants or the literal width so a layout change that
 breaks the promise fails in CI.

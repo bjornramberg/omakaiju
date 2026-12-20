@@ -266,7 +266,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 // handleJump moves the cursor to the first visible file whose name starts
-// with the given letter (case-insensitive). The search wraps around.
+// with the given letter (case-insensitive). The search starts at the top of
+// the listing and takes the first match.
 func (m Model) handleJump(c rune) (tea.Model, tea.Cmd) {
 	files := m.visibleFiles(m.activePane)
 	if len(files) == 0 {

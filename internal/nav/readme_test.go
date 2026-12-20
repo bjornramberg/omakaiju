@@ -69,7 +69,7 @@ func readDoc(t *testing.T, path string) string {
 var readmePhrases = map[string]string{
 	"move up":                      "Move cursor",
 	"move down":                    "Move cursor",
-	"parent directory":             "Move cursor",
+	"parent directory":             "Parent directory",
 	"enter dir / open file":        "Enter directory, or open file",
 	"switch pane":                  "Toggle active pane",
 	"jump to file by first letter": "Jump to first file",

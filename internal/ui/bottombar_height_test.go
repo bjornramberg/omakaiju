@@ -66,6 +66,42 @@ func TestBottomBarHeightSameInEveryState(t *testing.T) {
 	}
 }
 
+// A long error or operation result is cut with an ellipsis at the end, like a
+// confirmation question, rather than hard-clipped by the style. The prefix
+// stays intact so the user still knows which kind of message was cut.
+func TestBottomBarLongMessagesEndWithEllipsis(t *testing.T) {
+	theme := config.DefaultTheme()
+	const width = 30
+	content := width - 4
+
+	errMsg := "permission denied for /home/user/secret/file.txt"
+	bar := NewBottomBar(width, theme)
+	bar.Error = errMsg
+	out := stripANSI(bar.Render())
+	wantErr := "Error: " + TruncateEnd(errMsg, content-DisplayWidth(" Error: "))
+	if !strings.Contains(out, wantErr) || !strings.Contains(wantErr, ellipsis) {
+		t.Errorf("error row = %q, want it to contain truncated %q", out, wantErr)
+	}
+	if !noLineExceeds(bar.Render(), width) {
+		t.Errorf("error row overflows %d columns", width)
+	}
+	if got := renderedLines(bar.Render()); got != NewLayout(80, 24, theme).BottomBarHeight() {
+		t.Errorf("error row is %d rows, want %d", got, NewLayout(80, 24, theme).BottomBarHeight())
+	}
+
+	resultMsg := "moved 12 files into /some/very/long/destination/path"
+	bar = NewBottomBar(width, theme)
+	bar.OpResult = resultMsg
+	out = stripANSI(bar.Render())
+	wantResult := " " + TruncateEnd(resultMsg, content-1)
+	if !strings.Contains(out, wantResult) || !strings.Contains(wantResult, ellipsis) {
+		t.Errorf("result row = %q, want it to contain truncated %q", out, wantResult)
+	}
+	if !noLineExceeds(bar.Render(), width) {
+		t.Errorf("result row overflows %d columns", width)
+	}
+}
+
 // Making the bar the right height must not cost any of the progress detail.
 func TestBottomBarProgressStillShowsCountersAndBar(t *testing.T) {
 	theme := config.DefaultTheme()
