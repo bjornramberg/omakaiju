@@ -1,6 +1,7 @@
 package fs
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 )
@@ -259,8 +261,15 @@ func trashInto(loc trashLocation, abs string) (string, error) {
 
 	for attempt := 0; attempt < 10000; attempt++ {
 		candidate := trashName(name, attempt)
-		infoName := candidate + ".trashinfo"
-		infoPath := loc.infoPath(candidate)
+		infoName := trashInfoName(candidate)
+		infoPath := loc.infoPath(infoName)
+		// A record name shortened to fit NAME_MAX no longer names the
+		// payload. Record the payload candidate in the record itself so
+		// ListTrash and Restore can still find it (see trashInfoName).
+		recordPayload := ""
+		if infoName != candidate+trashInfoSuffix {
+			recordPayload = candidate
+		}
 
 		// Creating the info file takes the name. O_EXCL means exactly one
 		// writer can hold it, whether the other writer is another window of
@@ -335,7 +344,7 @@ func trashInto(loc trashLocation, abs string) (string, error) {
 		if damaged {
 			return payload, fmt.Errorf("cannot write %s: it is not a regular file", infoPath)
 		}
-		if err := writeTrashInfo(reserved, stored, when); err != nil {
+		if err := writeTrashInfo(reserved, stored, recordPayload, when); err != nil {
 			_ = unix.Unlinkat(int(infoFile.Fd()), infoName, 0)
 			return payload, err
 		}
@@ -354,6 +363,45 @@ func trashName(name string, attempt int) string {
 	ext := filepath.Ext(name)
 	stem := strings.TrimSuffix(name, ext)
 	return fmt.Sprintf("%s.%d%s", stem, attempt+1, ext)
+}
+
+// maxTrashNameBytes is the per-component name limit (POSIX NAME_MAX). A
+// payload name may use all of it, but the info file name is the payload name
+// plus ".trashinfo": a 246- to 255-byte name would need a record name longer
+// than the filesystem allows, so Trash used to fail with ENAMETOOLONG and
+// leave such files impossible to trash.
+const maxTrashNameBytes = 255
+
+// trashInfoSuffix is the spec's extension for the record file.
+const trashInfoSuffix = ".trashinfo"
+
+// trashInfoName is the name of the info record for a payload candidate.
+//
+// Short names keep the spec's <candidate>.trashinfo spelling exactly. A name
+// that would overflow maxTrashNameBytes is shortened only for the record: a
+// readable prefix of the candidate, a short hash of the full candidate, and
+// ".trashinfo". The hash keeps two long names with the same prefix on
+// distinct records and changes with the collision attempt's candidate, so the
+// existing reservation and suffix logic still works. The payload itself keeps
+// its name untouched — the user must get their file back under the name they
+// deleted — and the record carries the payload name (see trashInfoTextFor).
+func trashInfoName(candidate string) string {
+	full := candidate + trashInfoSuffix
+	if len(full) <= maxTrashNameBytes {
+		return full
+	}
+	sum := sha256.Sum256([]byte(candidate))
+	// '-' + 16 hex digits + ".trashinfo" is 27 bytes; the prefix gets at
+	// most the remaining 228. The hash is of the full candidate, not of the
+	// truncated prefix.
+	suffix := fmt.Sprintf("-%x%s", sum[:8], trashInfoSuffix)
+	prefix := candidate[:maxTrashNameBytes-len(suffix)]
+	// Avoid splitting a multi-byte rune; a shortened name still appears in
+	// listings and error messages.
+	for len(prefix) > 0 && !utf8.ValidString(prefix) {
+		prefix = prefix[:len(prefix)-1]
+	}
+	return prefix + suffix
 }
 
 // prepare creates the trash's directories and checks them, whichever trash
@@ -400,8 +448,8 @@ func (t trashLocation) payloadPath(name string) string {
 	return filepath.Join(t.root, "files", name)
 }
 
-func (t trashLocation) infoPath(name string) string {
-	return filepath.Join(t.root, "info", name+".trashinfo")
+func (t trashLocation) infoPath(infoName string) string {
+	return filepath.Join(t.root, "info", infoName)
 }
 
 // storedPath is what the info file records. The home trash stores an absolute
@@ -420,8 +468,8 @@ func (t trashLocation) storedPath(abs string) string {
 
 // writeTrashInfo writes the record into the info file reserved for it and
 // closes the file.
-func writeTrashInfo(f *os.File, original string, when time.Time) error {
-	if _, err := f.WriteString(trashInfoText(original, when)); err != nil {
+func writeTrashInfo(f *os.File, original, payload string, when time.Time) error {
+	if _, err := f.WriteString(trashInfoTextFor(original, payload, when)); err != nil {
 		f.Close()
 		return err
 	}
@@ -431,9 +479,25 @@ func writeTrashInfo(f *os.File, original string, when time.Time) error {
 // trashInfoText renders the [Trash Info] record. The path is percent-encoded
 // and '/' stays literal.
 func trashInfoText(original string, when time.Time) string {
+	return trashInfoTextFor(original, "", when)
+}
+
+// trashInfoTextFor renders the [Trash Info] record, with an extra Payload
+// line when payload is non-empty.
+//
+// The freedesktop record specifies only Path and DeletionDate. Payload is
+// written only when the record file name had to be shortened and therefore no
+// longer equals the payload name inside files/; short names keep the exact
+// file spelling and record contents they had before, and a reader falling
+// back to the record file name still finds their payload. A foreign reader
+// ignores the unknown key.
+func trashInfoTextFor(original, payload string, when time.Time) string {
 	var b strings.Builder
 	b.WriteString("[Trash Info]\n")
 	b.WriteString("Path=" + escapeTrashPath(original) + "\n")
+	if payload != "" {
+		b.WriteString("Payload=" + escapeTrashPath(payload) + "\n")
+	}
 	b.WriteString("DeletionDate=" + when.Format("2006-01-02T15:04:05") + "\n")
 	return b.String()
 }
@@ -513,14 +577,17 @@ func fileOwner(info os.FileInfo) (int, bool) {
 // Restore moves a trashed entry back to the path recorded in its info file and
 // removes the info file. It returns the restored path.
 //
-// The payload is found next to the info file, and the original path is read
-// from it: absolute for the home trash, relative to the topdir for a topdir
-// trash. The info file and both trash directories are taken through
-// descriptors opened without following symlinks, the info file must be a
-// regular file this user owns, and the entry name must be a single plain
-// component: the trash's records are as writable as the trash itself, and a
-// crafted record (an info file named "...trashinfo", whose payload name is
-// "..") must never move the trash root or land a payload outside files/.
+// The payload is found next to the info file — by the name its record
+// carries when the record file name had to be shortened, otherwise by the
+// record file name itself — and the original path is read from the record:
+// absolute for the home trash, relative to the topdir for a topdir trash.
+// The info file and both trash directories are taken through descriptors
+// opened without following symlinks, the info file must be a regular file
+// this user owns, and the entry name must be a single plain component: the
+// trash's records are as writable as the trash itself, and a crafted record
+// (an info file named "...trashinfo", whose payload name is "..") must never
+// move the trash root or land a payload outside files/. A payload name
+// carried in the record gets the same plain-component check.
 // A missing parent directory is created. Nothing that already exists is
 // replaced: the rename refuses a taken destination atomically, so a path
 // taken again since the entry was trashed is an error and the entry stays
@@ -531,13 +598,13 @@ func Restore(trashinfoPath string) (string, error) {
 		return "", fmt.Errorf("restore: %s is not in a trash info directory", trashinfoPath)
 	}
 	base := filepath.Base(trashinfoPath)
-	if !strings.HasSuffix(base, ".trashinfo") || base == ".trashinfo" {
+	if !strings.HasSuffix(base, trashInfoSuffix) || base == trashInfoSuffix {
 		return "", fmt.Errorf("restore: %s is not a trash info file", trashinfoPath)
 	}
 	root := filepath.Dir(infoDir)
-	name := strings.TrimSuffix(base, ".trashinfo")
-	if name == "" || name == "." || name == ".." || strings.ContainsRune(name, filepath.Separator) || strings.ContainsRune(name, '/') {
-		return "", fmt.Errorf("restore: unsafe trash entry name %q", name)
+	entryName := strings.TrimSuffix(base, trashInfoSuffix)
+	if !safeTrashEntryName(entryName) {
+		return "", fmt.Errorf("restore: unsafe trash entry name %q", entryName)
 	}
 
 	// Pin both directories before trusting anything inside them: a swapped
@@ -570,7 +637,7 @@ func Restore(trashinfoPath string) (string, error) {
 	}
 	defer filesDirFile.Close()
 
-	original, _, err := readTrashInfoAt(infoDirFile, base)
+	original, recordPayload, _, err := readTrashInfoAt(infoDirFile, base)
 	if err != nil {
 		return "", err
 	}
@@ -579,12 +646,24 @@ func Restore(trashinfoPath string) (string, error) {
 		return "", err
 	}
 
+	// Short record names are the payload name; a record whose name was
+	// shortened carries the payload's real name in its Payload line. Both
+	// come from user-writable files, so the chosen name gets the same
+	// single-component check as the record file name above.
+	payloadName := entryName
+	if recordPayload != "" {
+		payloadName = recordPayload
+		if !safeTrashEntryName(payloadName) {
+			return "", fmt.Errorf("restore: unsafe trash entry name %q", payloadName)
+		}
+	}
+
 	var payloadStat unix.Stat_t
-	if err := unix.Fstatat(int(filesDirFile.Fd()), name, &payloadStat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		return "", fmt.Errorf("restore %s: payload missing: %w", name, err)
+	if err := unix.Fstatat(int(filesDirFile.Fd()), payloadName, &payloadStat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return "", fmt.Errorf("restore %s: payload missing: %w", payloadName, err)
 	}
 	if _, err := os.Lstat(target); err == nil {
-		return "", fmt.Errorf("restore %s: %s already exists", name, target)
+		return "", fmt.Errorf("restore %s: %s already exists", payloadName, target)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
@@ -595,9 +674,9 @@ func Restore(trashinfoPath string) (string, error) {
 	// From the opened files directory, refusing a taken destination: the
 	// payload taken is the direct child named above, wherever the files
 	// path points by name now.
-	if err := renameNoReplaceAt(int(filesDirFile.Fd()), name, unix.AT_FDCWD, target); err != nil {
+	if err := renameNoReplaceAt(int(filesDirFile.Fd()), payloadName, unix.AT_FDCWD, target); err != nil {
 		if errors.Is(err, os.ErrExist) {
-			return "", fmt.Errorf("restore %s: %s already exists", name, target)
+			return "", fmt.Errorf("restore %s: %s already exists", payloadName, target)
 		}
 		if isCrossDevice(err) {
 			return "", fmt.Errorf("%w: %s", ErrCrossDeviceTrash, target)
@@ -623,7 +702,7 @@ const trashInfoLimit = 1 << 20
 // without following a final symlink, so a link planted at the info file —
 // pointing the record at some other file the Path would then be read from —
 // is refused rather than read through.
-func readTrashInfoAt(dir *os.File, name string) (string, time.Time, error) {
+func readTrashInfoAt(dir *os.File, name string) (original, payload string, deleted time.Time, err error) {
 	// O_NONBLOCK keeps a FIFO planted at the info path from blocking the
 	// open forever; the regular-file check on the opened file refuses it
 	// (see openSourceNonBlocking for the pattern). A regular file's reads
@@ -631,30 +710,30 @@ func readTrashInfoAt(dir *os.File, name string) (string, time.Time, error) {
 	fd, err := syscall.Openat(int(dir.Fd()), name, syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		if errors.Is(err, syscall.ELOOP) {
-			return "", time.Time{}, fmt.Errorf("%w: %s is a symlink", ErrUnsafeTrash, name)
+			return "", "", time.Time{}, fmt.Errorf("%w: %s is a symlink", ErrUnsafeTrash, name)
 		}
-		return "", time.Time{}, err
+		return "", "", time.Time{}, err
 	}
 	f := os.NewFile(uintptr(fd), name)
 	defer f.Close()
 
 	info, err := f.Stat()
 	if err != nil {
-		return "", time.Time{}, err
+		return "", "", time.Time{}, err
 	}
 	if !info.Mode().IsRegular() {
-		return "", time.Time{}, fmt.Errorf("%w: %s is not a regular file", ErrUnsafeTrash, name)
+		return "", "", time.Time{}, fmt.Errorf("%w: %s is not a regular file", ErrUnsafeTrash, name)
 	}
 	owner, ok := fileOwner(info)
 	if !ok || owner != os.Getuid() {
-		return "", time.Time{}, fmt.Errorf("%w: %s is not owned by uid %d", ErrUnsafeTrash, name, os.Getuid())
+		return "", "", time.Time{}, fmt.Errorf("%w: %s is not owned by uid %d", ErrUnsafeTrash, name, os.Getuid())
 	}
 	data, err := io.ReadAll(io.LimitReader(f, trashInfoLimit+1))
 	if err != nil {
-		return "", time.Time{}, err
+		return "", "", time.Time{}, err
 	}
 	if len(data) > trashInfoLimit {
-		return "", time.Time{}, fmt.Errorf("%w: %s exceeds the %d-byte limit", ErrUnsafeTrash, name, trashInfoLimit)
+		return "", "", time.Time{}, fmt.Errorf("%w: %s exceeds the %d-byte limit", ErrUnsafeTrash, name, trashInfoLimit)
 	}
 	return parseTrashInfo(data, name)
 }
@@ -831,10 +910,10 @@ func ListTrashAt(root string) ([]TrashEntry, error) {
 	for _, entry := range entries {
 		// Trash writes regular info files, so anything else is either not an
 		// entry or not ours to read through.
-		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".trashinfo") {
+		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), trashInfoSuffix) {
 			continue
 		}
-		original, deleted, err := readTrashInfoAt(infoFile, entry.Name())
+		original, recordPayload, deleted, err := readTrashInfoAt(infoFile, entry.Name())
 		if err != nil {
 			continue
 		}
@@ -842,7 +921,17 @@ func ListTrashAt(root string) ([]TrashEntry, error) {
 		if err != nil {
 			continue
 		}
-		name := strings.TrimSuffix(entry.Name(), ".trashinfo")
+		// Short records name the payload by the record file name; shortened
+		// records carry the payload name in the record. The payload path is
+		// therefore taken from the record contents when present, not from
+		// the record file name.
+		name := strings.TrimSuffix(entry.Name(), trashInfoSuffix)
+		if recordPayload != "" {
+			name = recordPayload
+		}
+		if !safeTrashEntryName(name) {
+			continue
+		}
 		if filesFile != nil {
 			var st unix.Stat_t
 			if err := unix.Fstatat(int(filesFile.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
@@ -869,13 +958,14 @@ func ListTrashAt(root string) ([]TrashEntry, error) {
 	return list, nil
 }
 
-// parseTrashInfo parses the Path and DeletionDate out of info file bytes.
-// infoPath names the file in errors.
-func parseTrashInfo(data []byte, infoPath string) (string, time.Time, error) {
+// parseTrashInfo parses the Path, optional Payload and DeletionDate out of
+// info file bytes. infoPath names the file in errors. Payload is empty for
+// records that do not carry one, whose payload name is the record file name.
+func parseTrashInfo(data []byte, infoPath string) (original, payload string, deleted time.Time, err error) {
 	var (
-		raw       string
-		foundPath bool
-		deleted   time.Time
+		raw        string
+		rawPayload string
+		foundPath  bool
 	)
 	for _, line := range strings.Split(string(data), "\n") {
 		key, value, ok := strings.Cut(strings.TrimSuffix(line, "\r"), "=")
@@ -886,6 +976,8 @@ func parseTrashInfo(data []byte, infoPath string) (string, time.Time, error) {
 		case "Path":
 			raw = value
 			foundPath = true
+		case "Payload":
+			rawPayload = value
 		case "DeletionDate":
 			// The format carries no zone: it is the local time of the
 			// deletion, which is how Trash writes it, so it is read back in
@@ -896,14 +988,30 @@ func parseTrashInfo(data []byte, infoPath string) (string, time.Time, error) {
 		}
 	}
 	if !foundPath {
-		return "", time.Time{}, fmt.Errorf("%s: no Path in trash info", infoPath)
+		return "", "", time.Time{}, fmt.Errorf("%s: no Path in trash info", infoPath)
 	}
 
 	path, err := unescapeTrashPath(raw)
 	if err != nil {
-		return "", time.Time{}, fmt.Errorf("%s: %w", infoPath, err)
+		return "", "", time.Time{}, fmt.Errorf("%s: %w", infoPath, err)
 	}
-	return path, deleted, nil
+	if rawPayload != "" {
+		payload, err = unescapeTrashPath(rawPayload)
+		if err != nil {
+			return "", "", time.Time{}, fmt.Errorf("%s: %w", infoPath, err)
+		}
+	}
+	return path, payload, deleted, nil
+}
+
+// safeTrashEntryName reports whether name is a single plain component inside
+// files/: not empty, not "." or "..", and without a separator. The trash's
+// records are as writable as the trash itself, so a name taken from one must
+// not be able to move a payload outside files/ or move the trash root.
+func safeTrashEntryName(name string) bool {
+	return name != "" && name != "." && name != ".." &&
+		!strings.ContainsRune(name, filepath.Separator) &&
+		!strings.ContainsRune(name, '/')
 }
 
 // originalPath turns the Path from an info file into the absolute path the

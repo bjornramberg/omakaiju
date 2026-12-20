@@ -222,15 +222,18 @@ func copyFileAtomic(src, dst string, info os.FileInfo, warn *[]MetaWarning, noRe
 	return nil
 }
 
-// openSourceNonBlocking opens path for reading and confirms the file that
+// openRegularNonBlocking opens path for reading and confirms the file that
 // was opened is a regular file.
 //
 // O_NONBLOCK is what makes the open safe: opening a FIFO read-only normally
-// waits for a writer that may never come, which would hang the copy forever.
-// With the flag the open returns at once, and the post-open check refuses a
-// FIFO, a socket or a device by name. A regular file is unaffected by the
-// flag: its reads behave exactly as before.
-func openSourceNonBlocking(path string) (*os.File, error) {
+// waits for a writer that may never come, which would hang the reader forever.
+// With the flag the open returns at once, and the post-open check on the
+// descriptor refuses a FIFO, a socket or a device by name. A regular file is
+// unaffected by the flag: its reads behave exactly as before. Checking the
+// opened file rather than the path beforehand also closes the window in which
+// a FIFO is swapped in between a stat and the open. verb names the operation
+// in the refusal so each reader's error reads like the reader that raised it.
+func openRegularNonBlocking(path, verb string) (*os.File, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
@@ -242,7 +245,51 @@ func openSourceNonBlocking(path string) (*os.File, error) {
 	}
 	if !info.Mode().IsRegular() {
 		f.Close()
-		return nil, &refusedEntry{verb: "copy", path: path}
+		return nil, &refusedEntry{verb: verb, path: path}
+	}
+	return f, nil
+}
+
+// OpenRegularNonBlocking opens path for reading and confirms the file that
+// was opened is a regular file.
+//
+// It is the exported form of openRegularNonBlocking for callers outside this
+// package — the preview's text and hex readers — that need the same guarantee:
+// O_NONBLOCK makes opening a FIFO return at once instead of waiting for a
+// writer that may never come, and checking the opened descriptor refuses a
+// special file even when it was swapped in after an earlier stat. The caller
+// owns the returned file and must close it.
+func OpenRegularNonBlocking(path string) (*os.File, error) {
+	return openRegularNonBlocking(path, "read")
+}
+
+// openSourceNonBlocking opens a copy source and confirms the file that was
+// opened is a regular file, using openRegularNonBlocking's pattern.
+func openSourceNonBlocking(path string) (*os.File, error) {
+	return openRegularNonBlocking(path, "copy")
+}
+
+// openDirNonBlocking opens path for listing and confirms the file that was
+// opened is a directory.
+//
+// Listing has the same FIFO hazard as reading: opening a FIFO read-only waits
+// for a writer that may never come, and a name swapped between a stat and the
+// open would hang the pane. O_NONBLOCK returns at once, and the post-open
+// check refuses a FIFO, a regular file or a device with an error instead of
+// handing it to ReadDir, which would report a different failure much later.
+func openDirNonBlocking(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	if !info.IsDir() {
+		f.Close()
+		return nil, fmt.Errorf("read: %s is not a directory", path)
 	}
 	return f, nil
 }

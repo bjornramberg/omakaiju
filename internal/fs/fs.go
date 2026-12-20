@@ -55,7 +55,10 @@ func ReadDir(path string) ([]Entry, error) {
 // display, and the caller that shows a listing must say the rest is missing
 // rather than presenting a truncated directory as the whole of it.
 func ReadDirCapped(path string) ([]Entry, bool, error) {
-	f, err := os.Open(path)
+	// Opening with O_NONBLOCK and checking the descriptor after the open
+	// refuses a FIFO swapped into the path instead of blocking on it forever
+	// (see openDirNonBlocking).
+	f, err := openDirNonBlocking(path)
 	if err != nil {
 		return nil, false, err
 	}
@@ -806,7 +809,11 @@ func DetectFileType(path string) FileType {
 		return FileTypeArchive
 	}
 
-	f, err := os.Open(path)
+	// The stat above avoids opening a FIFO at all in the common case; the
+	// non-blocking open and post-open check refuse one swapped in between the
+	// stat and the sniff, which would otherwise block on a writer that never
+	// comes.
+	f, err := openRegularNonBlocking(path, "read")
 	if err != nil {
 		return FileTypeBinary
 	}
@@ -859,29 +866,11 @@ func isControlByte(b byte) bool {
 	return b < 0x20 || b == 0x7f
 }
 
-// requireRegularFile refuses a path that is not a regular file before a
-// reader opens it.
-//
-// Opening a FIFO waits for a writer that may never come, and a device has no
-// end to read, so neither can be treated as a stream. Stat follows a symlink,
-// which is what a reader wants: the link is a name for the file being read.
-// Directories have their own readers and are refused here too.
-func requireRegularFile(path, verb string) error {
-	info, err := os.Stat(path)
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%s: %s is not a regular file", verb, path)
-	}
-	return nil
-}
-
 func ReadFileHead(path string, maxLines int) ([]string, error) {
-	if err := requireRegularFile(path, "read"); err != nil {
-		return nil, err
-	}
-	f, err := os.Open(path)
+	// The open is non-blocking and the descriptor is checked after it, so a
+	// FIFO is refused promptly rather than waiting for a writer (see
+	// openRegularNonBlocking).
+	f, err := openRegularNonBlocking(path, "read")
 	if err != nil {
 		return nil, err
 	}
@@ -896,10 +885,9 @@ func ReadFileHead(path string, maxLines int) ([]string, error) {
 }
 
 func CountLines(path string) (int, error) {
-	if err := requireRegularFile(path, "read"); err != nil {
-		return 0, err
-	}
-	f, err := os.Open(path)
+	// As in ReadFileHead, the non-blocking open and post-open check keep a
+	// FIFO from blocking the count.
+	f, err := openRegularNonBlocking(path, "read")
 	if err != nil {
 		return 0, err
 	}

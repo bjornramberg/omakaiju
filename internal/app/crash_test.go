@@ -341,6 +341,47 @@ func TestCrashReportsAreFormatted(t *testing.T) {
 	}
 }
 
+// Crash text is untrusted: a panic value, a path it mentions or a stack can
+// carry escape sequences from filesystem data. The formatted report, the
+// crash view and the bottom-bar error must not hand those to the terminal.
+func TestCrashTextSanitizesControlSequences(t *testing.T) {
+	const inject = "\x1b[2J\x1b]0;pwned\x07"
+	out := FormatCrashReports([]CrashReport{{
+		Where: "update" + inject,
+		Err:   "boom " + inject + "\x00",
+		Stack: "goroutine 1 [running]:\n\tfile.go:10 +0x1 " + inject + "\n",
+	}})
+	for _, bad := range []string{"\x1b", "\x07", "\x00"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("formatted crash report leaked %q:\n%q", bad, out)
+		}
+	}
+	// The stack stays readable: line breaks and tabs survive sanitisation.
+	if !strings.Contains(out, "\tfile.go:10") {
+		t.Errorf("formatted crash report lost the stack's tab indentation:\n%q", out)
+	}
+
+	m, _ := fixture(t)
+	m.width, m.height = 120, 40
+	view := m.crashViewText(crashReport{
+		Where: "update" + inject,
+		Err:   fmt.Errorf("boom %s", inject),
+		Stack: []byte("goroutine 1 [running]:\n" + inject),
+	})
+	for _, bad := range []string{"\x1b", "\x07"} {
+		if strings.Contains(view, bad) {
+			t.Errorf("crash view leaked %q:\n%q", bad, view)
+		}
+	}
+
+	bar := crashError(crashReport{Where: "update" + inject, Err: fmt.Errorf("boom %s", inject)}, 1)
+	for _, bad := range []string{"\x1b", "\x07"} {
+		if strings.Contains(bar.Error(), bad) {
+			t.Errorf("crash error leaked %q:\n%q", bad, bar.Error())
+		}
+	}
+}
+
 // A model built without the constructor still recovers, because the crash
 // state is reached through nil-safe accessors.
 func TestCrashRecoveryWorksOnAZeroModel(t *testing.T) {

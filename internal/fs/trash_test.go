@@ -2,6 +2,7 @@ package fs
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -246,5 +247,134 @@ func TestIsCrossDeviceRecognisesLinkError(t *testing.T) {
 	}
 	if isCrossDevice(errors.New("permission denied")) {
 		t.Error("unrelated errors should not be treated as cross-device")
+	}
+}
+
+// A payload name of 246 to 255 bytes cannot also be the record file name:
+// adding ".trashinfo" would exceed NAME_MAX and Trash used to fail with
+// ENAMETOOLONG. The payload must keep its full name, the record is shortened
+// only for the long names, and listing and restoring still find both the
+// original path and the payload. 245 is the last length that fits unshortened.
+func TestTrashRestoresLongNames(t *testing.T) {
+	trashEnv(t)
+	for _, length := range []int{245, 246, 250} {
+		t.Run(fmt.Sprintf("%d bytes", length), func(t *testing.T) {
+			name := strings.Repeat("a", length)
+			dir := t.TempDir()
+			file := filepath.Join(dir, name)
+			writeFile(t, file, "long-name payload")
+
+			dst, err := Trash(file)
+			if err != nil {
+				t.Fatalf("trashing a %d-byte name: %v", length, err)
+			}
+			if filepath.Base(dst) != name {
+				t.Errorf("payload landed as %q, want the full name (%d bytes)", filepath.Base(dst), len(filepath.Base(dst)))
+			}
+			if _, err := os.Stat(file); !os.IsNotExist(err) {
+				t.Errorf("source should be gone after trashing: %v", err)
+			}
+
+			entries, err := ListTrash()
+			if err != nil {
+				t.Fatalf("list trash: %v", err)
+			}
+			var entry TrashEntry
+			found := false
+			for _, e := range entries {
+				if e.Path == file {
+					entry, found = e, true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("trash listing %+v does not report the original path %q", entries, file)
+			}
+			if entry.Name != name {
+				t.Errorf("listed Name = %q, want the full name", entry.Name)
+			}
+			if filepath.Base(entry.InfoPath) != name+trashInfoSuffix && length <= maxTrashNameBytes-len(trashInfoSuffix) {
+				t.Errorf("short-name info file = %q, want %q", filepath.Base(entry.InfoPath), name+trashInfoSuffix)
+			}
+			if len(filepath.Base(entry.InfoPath)) > maxTrashNameBytes {
+				t.Errorf("info file name is %d bytes, want at most %d", len(filepath.Base(entry.InfoPath)), maxTrashNameBytes)
+			}
+			if _, err := os.Stat(entry.PayloadPath); err != nil {
+				t.Errorf("PayloadPath is not usable: %v", err)
+			}
+
+			restored, err := Restore(entry.InfoPath)
+			if err != nil {
+				t.Fatalf("restoring a %d-byte name: %v", length, err)
+			}
+			if restored != file {
+				t.Errorf("restored to %q, want %q", restored, file)
+			}
+			if got := readFile(t, file); got != "long-name payload" {
+				t.Errorf("restored content = %q, want the original", got)
+			}
+			if _, err := os.Stat(entry.InfoPath); !os.IsNotExist(err) {
+				t.Errorf("info file should be removed after restore: %v", err)
+			}
+		})
+	}
+}
+
+// Long names that collide still get distinct shortened record names and the
+// payload suffix the collision logic always applied, so both entries can be
+// listed and restored.
+func TestTrashLongNamesCollideWithoutClobbering(t *testing.T) {
+	trashEnv(t)
+	name := strings.Repeat("b", 250)
+	base := t.TempDir()
+	first := filepath.Join(base, "one", name)
+	second := filepath.Join(base, "two", name)
+	writeFile(t, first, "first")
+	writeFile(t, second, "second")
+
+	dst1, err := Trash(first)
+	if err != nil {
+		t.Fatalf("trashing first: %v", err)
+	}
+	dst2, err := Trash(second)
+	if err != nil {
+		t.Fatalf("trashing second: %v", err)
+	}
+	if filepath.Base(dst1) == filepath.Base(dst2) {
+		t.Fatalf("both payloads landed at %q", filepath.Base(dst1))
+	}
+	if got := filepath.Base(dst2); got != name+".2" {
+		t.Errorf("second payload = %q, want the suffixed full name", got)
+	}
+
+	entries, err := ListTrash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("listed %d entries, want 2: %+v", len(entries), entries)
+	}
+	if entries[0].InfoPath == entries[1].InfoPath {
+		t.Errorf("both entries share the info file %q", entries[0].InfoPath)
+	}
+	for _, path := range []string{first, second} {
+		var info string
+		for _, e := range entries {
+			if e.Path == path {
+				info = e.InfoPath
+			}
+		}
+		if info == "" {
+			t.Fatalf("no entry for %q in %+v", path, entries)
+		}
+		if _, err := Restore(info); err != nil {
+			t.Errorf("restoring %q: %v", path, err)
+		}
+	}
+	if got := readFile(t, first); got != "first" {
+		t.Errorf("first = %q, want first", got)
+	}
+	if got := readFile(t, second); got != "second" {
+		t.Errorf("second = %q, want second", got)
 	}
 }

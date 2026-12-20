@@ -163,6 +163,53 @@ func TestTextPreviewRefusesFIFO(t *testing.T) {
 	}
 }
 
+// The preview's own readers must refuse a FIFO promptly as well. Load's
+// sniffer classifies a non-regular file as binary before readTextHead is
+// reached, so both readers are exercised directly here: the non-blocking open
+// returns at once and the post-open check refuses the FIFO by name.
+func TestPreviewReadersRefuseFIFO(t *testing.T) {
+	dir := t.TempDir()
+	cases := []struct {
+		name string
+		read func(string) error
+	}{
+		{"text", func(p string) error {
+			_, _, err := readTextHead(p, previewTextLines, previewTextBytes)
+			return err
+		}},
+		{"hex", func(p string) error {
+			_, err := hexDump(p, previewHexBytes)
+			return err
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(dir, tc.name+".bin")
+			if err := syscall.Mkfifo(path, 0o600); err != nil {
+				t.Skipf("mkfifo is unavailable: %v", err)
+			}
+
+			done := make(chan error, 1)
+			go func() { done <- tc.read(path) }()
+
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Fatal("reader accepted a FIFO")
+				}
+				if !strings.Contains(err.Error(), "regular file") {
+					t.Errorf("error %q does not say the file is not regular", err)
+				}
+				if !strings.Contains(err.Error(), path) {
+					t.Errorf("error %q does not name the path %q", err, path)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("preview reader blocked on a FIFO instead of refusing it")
+			}
+		})
+	}
+}
+
 // A normal file previews its contents and says how many lines it has; a file
 // longer than the panel says how many it left out. That is the live path's
 // contract, and it must not change when the duplicate reader goes away.

@@ -173,22 +173,21 @@ func metadataOf(info os.FileInfo) Metadata {
 //
 // The read itself is bounded by io.LimitReader, so a huge file costs a fixed
 // amount of time and memory rather than however large it happens to be. The
-// regular-file check mirrors internal/fs's readers: opening a FIFO waits for a
-// writer that may never come, and a device has no end.
+// open is non-blocking and the descriptor is checked after it (see
+// fs.OpenRegularNonBlocking), so a FIFO is refused promptly instead of waiting
+// for a writer that may never come and a device is refused before it has no
+// end to read.
 func readTextHead(path string, maxLines, maxBytes int) ([]string, bool, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil, false, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, false, fmt.Errorf("read: %s is not a regular file", path)
-	}
-
-	f, err := os.Open(path)
+	f, err := fs.OpenRegularNonBlocking(path)
 	if err != nil {
 		return nil, false, err
 	}
 	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, false, err
+	}
 
 	reader := bufio.NewReaderSize(io.LimitReader(f, int64(maxBytes)), 32*1024)
 	lines := make([]string, 0, min(maxLines, 64))
@@ -256,18 +255,12 @@ func truncateUTF8(s string, n int) string {
 // drawn, not here, because the panel can be resized without the preview
 // being reloaded.
 //
-// Only a regular file is opened. A FIFO would block the preview worker forever
-// and a device has no end to read.
+// Only a regular file is opened. The open is non-blocking and the descriptor
+// is checked after it (see fs.OpenRegularNonBlocking), so a FIFO is refused
+// promptly rather than blocking the preview worker and a device is refused
+// before it is opened.
 func hexDump(path string, maxBytes int) (string, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return "", err
-	}
-	if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("read: %s is not a regular file", path)
-	}
-
-	f, err := os.Open(path)
+	f, err := fs.OpenRegularNonBlocking(path)
 	if err != nil {
 		return "", err
 	}
