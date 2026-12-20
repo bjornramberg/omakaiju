@@ -92,6 +92,9 @@ type fileOpMsg struct {
 	// staged is otherwise invisible once the run starts. Other operations
 	// leave it empty.
 	source string
+	// toMode is the permission string a chmod batch reports ("0o644"), so the
+	// result names the mode the entries were changed to beside the count.
+	toMode string
 }
 
 // pasteSourceMarks and pasteSourceClipboard are the names the paste branches
@@ -118,12 +121,20 @@ func (msg fileOpMsg) result() string {
 		return msg.text
 	}
 	if len(msg.failures) == 0 && msg.skipped == 0 && msg.replaced == 0 && msg.succeeded == 1 && msg.name != "" {
-		return msg.verb + " " + msg.name + sourceSuffix(msg.source)
+		line := msg.verb + " " + msg.name
+		if msg.toMode != "" {
+			line += " to " + msg.toMode
+		}
+		return line + sourceSuffix(msg.source)
 	}
 
 	var parts []string
 	if msg.succeeded > 0 {
-		parts = append(parts, fmt.Sprintf("%s %d file(s)", msg.verb, msg.succeeded))
+		part := fmt.Sprintf("%s %d file(s)", msg.verb, msg.succeeded)
+		if msg.toMode != "" {
+			part += " to " + msg.toMode
+		}
+		parts = append(parts, part)
 	}
 	if msg.replaced > 0 {
 		parts = append(parts, fmt.Sprintf("replaced %d", msg.replaced))
@@ -231,6 +242,20 @@ type openMsg struct {
 	err  error
 }
 
+// editorFinishedMsg reports that a terminal editor or pager returned after
+// taking over the terminal. The pane is refreshed and the preview re-checked
+// because the file — or its directory — may have changed while the program
+// was running.
+type editorFinishedMsg struct {
+	name    string
+	command string
+	// verb is "edited" or "viewed", and tool is "editor" or "pager" for error
+	// messages.
+	verb string
+	tool string
+	err  error
+}
+
 type themeReloadedMsg struct {
 	theme config.Theme
 	err   error
@@ -312,4 +337,6 @@ const (
 	inputAddDir
 	inputRename
 	inputGoto
+	inputChmod
+	inputSymlink
 )

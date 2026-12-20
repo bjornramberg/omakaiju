@@ -24,11 +24,14 @@ type previewRenderCache struct {
 	// width and height are the panel dimensions the preview was drawn at.
 	width  int
 	height int
+	// offset is the first line the drawn text preview started at, so scrolling
+	// the preview is not served the previous page from the cache.
+	offset int
 }
 
 // get returns the drawn preview if it still matches what is being asked
 // for.
-func (c *previewRenderCache) get(path string, version, width, height int) (string, bool) {
+func (c *previewRenderCache) get(path string, version, width, height, offset int) (string, bool) {
 	if c == nil {
 		return "", false
 	}
@@ -37,14 +40,14 @@ func (c *previewRenderCache) get(path string, version, width, height int) (strin
 	if c.rendered == "" {
 		return "", false
 	}
-	if c.path != path || c.version != version || c.width != width || c.height != height {
+	if c.path != path || c.version != version || c.width != width || c.height != height || c.offset != offset {
 		return "", false
 	}
 	return c.rendered, true
 }
 
 // put records a drawn preview.
-func (c *previewRenderCache) put(path string, version, width, height int, rendered string) {
+func (c *previewRenderCache) put(path string, version, width, height, offset int, rendered string) {
 	if c == nil {
 		return
 	}
@@ -55,4 +58,5 @@ func (c *previewRenderCache) put(path string, version, width, height int, render
 	c.version = version
 	c.width = width
 	c.height = height
+	c.offset = offset
 }

@@ -42,6 +42,11 @@ var openRunner = func(name string, args ...string) error {
 	return nil
 }
 
+// lookPath locates an executable on PATH. It is a variable so tests can decide
+// which commands are available without installing wrappers on the test
+// machine's PATH.
+var lookPath = exec.LookPath
+
 // handlerArgument turns path into an argument the desktop handler cannot read
 // as an option. Such a name is only reachable as a relative path, since
 // absolute paths begin with "/"; prefixing it with "./" makes it unambiguously
@@ -77,7 +82,7 @@ func OpenFile(path string) error {
 
 	var lastErr error
 	for _, opener := range openers {
-		if _, err := exec.LookPath(opener[0]); err != nil {
+		if _, err := lookPath(opener[0]); err != nil {
 			lastErr = fmt.Errorf("%s: %w", opener[0], err)
 			continue
 		}
@@ -91,4 +96,48 @@ func OpenFile(path string) error {
 	}
 
 	return fmt.Errorf("no desktop handler available: %w", lastErr)
+}
+
+// EditorCommand resolves the terminal editor to run for a file.
+//
+// $VISUAL wins over $EDITOR, the convention every terminal program follows;
+// when neither names a command the common defaults are tried in order: vi,
+// then nano. The returned name and args exclude the file, which the caller
+// appends as the last argument. The boolean is false when no editor can be
+// resolved, so the caller can say so instead of handing a missing name to the
+// terminal launcher.
+//
+// The value is split with strings.Fields. That is deliberately simple and has
+// no quoting: an editor path with spaces or shell quoting cannot be expressed,
+// and each whitespace-separated word becomes one argument.
+func EditorCommand() (string, []string, bool) {
+	return resolveCommand([]string{"VISUAL", "EDITOR"}, []string{"vi", "nano"})
+}
+
+// PagerCommand resolves the terminal pager to run for a file.
+//
+// $PAGER wins when set; otherwise less and then more are tried on PATH. As
+// with EditorCommand the returned name and args exclude the file and the
+// boolean is false when nothing can be resolved. The value is split with
+// strings.Fields, so there is no shell-style quoting.
+func PagerCommand() (string, []string, bool) {
+	return resolveCommand([]string{"PAGER"}, []string{"less", "more"})
+}
+
+// resolveCommand finds an interactive command in the given environment
+// variables and then the fallback programs on PATH. Environment values are
+// trusted when set, even if the program is not on PATH at resolution time: the
+// user named it, and exec will report a missing program in its own words.
+func resolveCommand(envNames, fallbacks []string) (string, []string, bool) {
+	for _, envName := range envNames {
+		if fields := strings.Fields(os.Getenv(envName)); len(fields) > 0 {
+			return fields[0], fields[1:], true
+		}
+	}
+	for _, name := range fallbacks {
+		if _, err := lookPath(name); err == nil {
+			return name, nil, true
+		}
+	}
+	return "", nil, false
 }

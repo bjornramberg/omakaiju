@@ -191,8 +191,8 @@ func CountDirEntries(path string) (int, bool, error) {
 }
 
 // SortMode selects the ordering applied to a pane listing. The cycle is
-// Name -> SizeDesc -> SizeAsc -> Name, advanced by a single key so the user
-// can flip through the three states without a prompt.
+// Name -> SizeDesc -> SizeAsc -> DateDesc -> Kind -> Name, advanced by a
+// single key so the user can flip through the states without a prompt.
 type SortMode int
 
 const (
@@ -203,15 +203,25 @@ const (
 	SortBySizeDesc
 	// SortBySizeAsc puts the smallest entries on top.
 	SortBySizeAsc
+	// SortByDateDesc puts the most recently modified entries on top.
+	SortByDateDesc
+	// SortByKind groups files by extension (case-insensitive) after the
+	// directories and orders the groups by extension, then by name.
+	SortByKind
 )
 
-// Next advances the cycle Name -> SizeDesc -> SizeAsc -> Name.
+// Next advances the cycle Name -> SizeDesc -> SizeAsc -> DateDesc -> Kind ->
+// Name.
 func (s SortMode) Next() SortMode {
 	switch s {
 	case SortByName:
 		return SortBySizeDesc
 	case SortBySizeDesc:
 		return SortBySizeAsc
+	case SortBySizeAsc:
+		return SortByDateDesc
+	case SortByDateDesc:
+		return SortByKind
 	default:
 		return SortByName
 	}
@@ -224,6 +234,10 @@ func (s SortMode) Label() string {
 		return "size↓"
 	case SortBySizeAsc:
 		return "size↑"
+	case SortByDateDesc:
+		return "date↓"
+	case SortByKind:
+		return "kind"
 	default:
 		return "name"
 	}
@@ -236,8 +250,13 @@ func SortEntries(entries []Entry) {
 	SortEntriesBy(entries, SortByName)
 }
 
-// SortEntriesBy orders a listing by mode. Directories always sort first so the
-// size modes only reorder within the dir and file groups; ties fall back to
+// SortEntriesBy orders a listing by mode. Directories always sort first, as
+// in every mode including date and kind, so the other modes reorder within
+// the directory and file groups rather than mixing the two. Within a group:
+// size modes order by size, date mode orders newest first (pure ModTime
+// descending, matching what "by date" means in other file managers while
+// keeping the directories-first convention of the size modes), and kind mode
+// orders files by their extension case-insensitively. Ties fall back to
 // case-insensitive name so the order stays deterministic.
 func SortEntriesBy(entries []Entry, mode SortMode) {
 	sort.Slice(entries, func(i, j int) bool {
@@ -253,6 +272,20 @@ func SortEntriesBy(entries []Entry, mode SortMode) {
 		case SortBySizeAsc:
 			if a.Size != b.Size {
 				return a.Size < b.Size
+			}
+		case SortByDateDesc:
+			if a.ModTime != b.ModTime {
+				return a.ModTime > b.ModTime
+			}
+		case SortByKind:
+			// Directories are already grouped first and ordered by name
+			// below; only files have a meaningful extension group.
+			if !a.IsDir {
+				ea := strings.ToLower(filepath.Ext(a.Name))
+				eb := strings.ToLower(filepath.Ext(b.Name))
+				if ea != eb {
+					return ea < eb
+				}
 			}
 		}
 		la, lb := strings.ToLower(a.Name), strings.ToLower(b.Name)
@@ -973,18 +1006,21 @@ var walkLimit = 200000
 
 // WalkResult is what a walk found.
 type WalkResult struct {
-	// Files are the paths found, sorted.
+	// Files are the paths found, files and directories alike, sorted.
 	Files []string
 	// Truncated reports that the walk stopped at the limit and the tree
 	// holds more than was collected.
 	Truncated bool
 }
 
-// WalkDir collects the files under root, sorted by path.
+// WalkDir collects the entries under root — files and directories alike,
+// excluding root itself — sorted by path.
 //
-// The walk stops after visiting walkLimit entries — directories included —
-// and reports that it did, so the caller can tell the user the results are
-// partial rather than pretending the tree ended there.
+// Directories are included so the fuzzy finder can offer a folder to jump
+// into, not only a file to jump beside. The walk stops after visiting
+// walkLimit entries — directories included — and reports that it did, so the
+// caller can tell the user the results are partial rather than pretending
+// the tree ended there.
 func WalkDir(root string) (WalkResult, error) {
 	return WalkDirCtx(root, context.Background())
 }
@@ -1019,7 +1055,10 @@ func WalkDirCtx(root string, ctx context.Context) (WalkResult, error) {
 				return filepath.SkipAll
 			}
 		}
-		if d.IsDir() {
+		if path == root {
+			// The root is the tree being searched, not a result in it:
+			// including it would make every empty query match the directory
+			// the finder was opened over.
 			return nil
 		}
 		files = append(files, path)

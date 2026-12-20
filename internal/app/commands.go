@@ -3,6 +3,8 @@ package app
 import (
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -173,6 +175,51 @@ func deleteCmd(targets []fs.Entry, marks map[string]fs.Entry) tea.Cmd {
 func openCmd(path, name string) tea.Cmd {
 	return safeCmd("open", func() tea.Msg {
 		return openMsg{name: name, err: fs.OpenFile(path)}
+	})
+}
+
+// execProcess runs an interactive command in the terminal. It is a variable so
+// tests can replace the Bubble Tea call with a stub rather than launching a
+// real editor or pager.
+var execProcess = func(cmd *exec.Cmd, fn tea.ExecCallback) tea.Cmd {
+	return tea.ExecProcess(cmd, fn)
+}
+
+// interactiveCmd runs a terminal editor or pager over path. Stdin, Stdout and
+// Stderr stay nil: tea.ExecProcess attaches them to the terminal while the TUI
+// is paused, and the callback arrives once the program has exited.
+func interactiveCmd(tool, verb, name string, args []string, path, displayName string) tea.Cmd {
+	argv := append(append([]string{}, args...), path)
+	command := exec.Command(name, argv...)
+	label := strings.Join(append([]string{filepath.Base(name)}, args...), " ")
+	return execProcess(command, func(err error) tea.Msg {
+		return editorFinishedMsg{
+			name:    displayName,
+			command: label,
+			verb:    verb,
+			tool:    tool,
+			err:     err,
+		}
+	})
+}
+
+// chmodCmd changes the permissions of every target as one batch and reports
+// one aggregate result, so a marked set's outcome cannot race between
+// per-entry messages.
+func chmodCmd(targets []fs.Entry, mode os.FileMode, octal string) tea.Cmd {
+	return safeCmd("chmod", func() tea.Msg {
+		msg := fileOpMsg{verb: "changed permissions on", toMode: "0o" + octal}
+		if len(targets) == 1 {
+			msg.name = targets[0].Name
+		}
+		for _, e := range targets {
+			if err := fs.Chmod(e.Path, mode); err != nil {
+				msg.failures = append(msg.failures, opFailure{name: e.Name, path: e.Path, err: err})
+				continue
+			}
+			msg.succeeded++
+		}
+		return msg
 	})
 }
 

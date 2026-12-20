@@ -209,3 +209,45 @@ func TestFuzzyEnterLandsCursorOnTheMatch(t *testing.T) {
 		t.Error("cursor is still at the top of the listing, not on the match")
 	}
 }
+
+// A directory in the finder's results is entered on Enter, the same way Enter
+// on a directory row is, rather than landing the cursor beside it.
+func TestFuzzyEnterEntersDirectory(t *testing.T) {
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "inner.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	files, err := fs.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := testModel(t, config.Config{ThemePath: filepath.Join(dir, "nonexistent.toml")})
+	m.leftPath, m.leftFiles = dir, files
+	m.rightPath, m.rightFiles = dir, files
+	m.fuzzyActive = true
+	m.fuzzyAllFiles = []string{sub}
+	m.fuzzyResults = []string{sub}
+	m.fuzzyCursor = 0
+
+	updated, cmd := m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+	m = updated.(Model)
+
+	if m.fuzzyActive {
+		t.Fatal("enter should close the finder")
+	}
+	if cmd == nil {
+		t.Fatal("enter on a directory should dispatch a load of that directory")
+	}
+	if want := sub; m.leftPending != want {
+		t.Fatalf("leftPending = %q, want the directory %q", m.leftPending, want)
+	}
+	m = loadDir(t, m, 0)
+	if m.leftPath != sub {
+		t.Errorf("leftPath = %q, want the entered directory %q", m.leftPath, sub)
+	}
+}

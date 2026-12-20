@@ -46,6 +46,8 @@ func (m Model) handleInputKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.mode = inputNone
 		m.inputBuf = ""
 		m.renameTarget = ""
+		m.chmodTargets = nil
+		m.symlinkTarget = ""
 		m.setCursor(m.activePane, 0)
 		m.clampCursor(m.activePane)
 		return m, m.updatePreview()
@@ -168,11 +170,93 @@ func (m Model) commitInput() (tea.Model, tea.Cmd) {
 		// letting the reload start again at the top of the listing.
 		m.setRestore(m.activePane, name)
 		return m, m.loadActive()
+
+	case inputChmod:
+		raw := m.inputBuf
+		targets := m.chmodTargets
+		m.mode = inputNone
+		m.inputBuf = ""
+		m.chmodTargets = nil
+		if raw == "" || len(targets) == 0 {
+			return m, nil
+		}
+		mode, octal, err := parseOctalPermissions(raw)
+		if err != nil {
+			m.opErr = err
+			m.opResult = ""
+			return m, nil
+		}
+		m.opErr = nil
+		m.opResult = ""
+		return m, chmodCmd(targets, mode, octal)
+
+	case inputSymlink:
+		name := m.inputBuf
+		target := m.symlinkTarget
+		m.mode = inputNone
+		m.inputBuf = ""
+		m.symlinkTarget = ""
+		if name == "" || target == "" {
+			return m, nil
+		}
+		if err := entryNameError(name); err != nil {
+			m.recordOpResult(singularResult("created symlink", name, err))
+			return m, nil
+		}
+		abs, err := filepath.Abs(target)
+		if err != nil {
+			m.recordOpResult(singularResult("created symlink", name, err))
+			return m, nil
+		}
+		newPath := filepath.Join(filepath.Dir(target), name)
+		err = fs.CreateSymlink(abs, newPath)
+		m.recordOpResult(singularResult("created symlink", name, err))
+		if err != nil {
+			return m, nil
+		}
+		m.setRestore(m.activePane, name)
+		return m, m.loadActive()
 	}
 
 	m.mode = inputNone
 	m.inputBuf = ""
+	m.chmodTargets = nil
+	m.symlinkTarget = ""
 	return m, nil
+}
+
+// parseOctalPermissions validates a 3- or 4-digit octal permission string,
+// returning the mode os.Chmod expects (with Go's setuid/setgid/sticky flags)
+// and the canonical octal digits without a leading zero.
+func parseOctalPermissions(raw string) (os.FileMode, string, error) {
+	if len(raw) < 3 || len(raw) > 4 {
+		return 0, "", fmt.Errorf("permissions must be 3 or 4 octal digits (0-7)")
+	}
+	value := 0
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c < '0' || c > '7' {
+			return 0, "", fmt.Errorf("permissions must be 3 or 4 octal digits (0-7)")
+		}
+		value = value*8 + int(c-'0')
+	}
+	perm := value & 0o777
+	special := value >> 9
+	mode := os.FileMode(perm)
+	if special&4 != 0 {
+		mode |= os.ModeSetuid
+	}
+	if special&2 != 0 {
+		mode |= os.ModeSetgid
+	}
+	if special&1 != 0 {
+		mode |= os.ModeSticky
+	}
+	octal := fmt.Sprintf("%03o", perm)
+	if special != 0 {
+		octal = fmt.Sprintf("%d%s", special, octal)
+	}
+	return mode, octal, nil
 }
 
 // commitGoto resolves the typed path and navigates the active pane to it.

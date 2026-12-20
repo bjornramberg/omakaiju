@@ -86,6 +86,29 @@ func (m Model) View() (v tea.View) {
 // preview off with Shift+I.
 const previewSuppressedNote = "preview hidden: terminal too narrow"
 
+// symlinkPromptLabel renders the symlink prompt's label with the entry's
+// directory, trimming the directory from the left when it would crowd out the
+// editable name. The proposed path is the directory shown here plus the
+// basename in the prompt's input.
+func symlinkPromptLabel(width int, target string) string {
+	dir := filepath.Dir(target)
+	label := "symlink in " + dir
+	if width <= 0 {
+		return label
+	}
+	// The bar has four cells of padding, and the input needs room for the
+	// name being typed.
+	budget := width - 4 - 12
+	if budget < 10 {
+		budget = 10
+	}
+	if ui.DisplayWidth(label) <= budget {
+		return label
+	}
+	prefix := "symlink in "
+	return prefix + ui.TrimPathLeft(dir, budget-ui.DisplayWidth(prefix))
+}
+
 // paneViews builds the two file panes the frame draws. It is the single source
 // of the per-pane state: whether a pane has a filter or a status row decides
 // how many rows the listing gets, and that decides which entry sits under the
@@ -164,10 +187,14 @@ func (m Model) view() tea.View {
 		previewWidth := layout.PreviewWidth()
 		previewHeight := layout.PreviewHeight()
 
+		// The offset is clamped against the content and height the frame draws
+		// with, so a shrunk file or a resized panel still shows a full page.
+		previewOffset := m.clampedPreviewScroll()
+
 		// An unchanged preview is not redrawn. Measuring a styled line is
 		// expensive, and the frame rate is wasted work when nothing about
 		// the preview changed.
-		if cached, ok := m.previewRender.get(m.previewPath, m.previewVersion, previewWidth, previewHeight); ok {
+		if cached, ok := m.previewRender.get(m.previewPath, m.previewVersion, previewWidth, previewHeight, previewOffset); ok {
 			previewRendered = cached
 		} else {
 			preview := ui.NewPreview(previewWidth, previewHeight, m.theme)
@@ -175,15 +202,15 @@ func (m Model) view() tea.View {
 
 			switch {
 			case m.previewPath == "":
-				previewRendered = preview.RenderContent(ui.Content{Kind: ui.KindEmpty})
+				previewRendered = preview.RenderContentScrolled(ui.Content{Kind: ui.KindEmpty}, previewOffset)
 			case m.previewCachePath == m.previewPath:
-				previewRendered = preview.RenderContent(m.previewContent)
+				previewRendered = preview.RenderContentScrolled(m.previewContent, previewOffset)
 			default:
 				// The preview for this file is still being gathered. The panel
 				// says so rather than showing the previous file's contents.
-				previewRendered = preview.RenderContent(ui.Content{Kind: ui.KindLoading})
+				previewRendered = preview.RenderContentScrolled(ui.Content{Kind: ui.KindLoading}, previewOffset)
 			}
-			m.previewRender.put(m.previewPath, m.previewVersion, previewWidth, previewHeight, previewRendered)
+			m.previewRender.put(m.previewPath, m.previewVersion, previewWidth, previewHeight, previewOffset, previewRendered)
 		}
 	}
 
@@ -228,6 +255,12 @@ func (m Model) view() tea.View {
 		bottomBar.PromptInput = m.inputBuf
 	case inputGoto:
 		bottomBar.Prompt = "goto"
+		bottomBar.PromptInput = m.inputBuf
+	case inputChmod:
+		bottomBar.Prompt = "permissions"
+		bottomBar.PromptInput = m.inputBuf
+	case inputSymlink:
+		bottomBar.Prompt = symlinkPromptLabel(m.width, m.symlinkTarget)
 		bottomBar.PromptInput = m.inputBuf
 	default:
 		if m.copier != nil {
@@ -324,6 +357,18 @@ func (m Model) view() tea.View {
 
 	if m.trashActive {
 		view = ui.OverlayCentered(view, m.renderTrashOverlay(), m.width)
+	}
+
+	if m.propertiesActive {
+		view = ui.OverlayCentered(view, m.renderPropertiesOverlay(), m.width)
+	}
+
+	if m.bookmarksActive {
+		view = ui.OverlayCentered(view, m.renderBookmarksOverlay(), m.width)
+	}
+
+	if m.mountsActive {
+		view = ui.OverlayCentered(view, m.renderMountsOverlay(), m.width)
 	}
 
 	// The context menu is drawn last, over every other panel: it is the thing

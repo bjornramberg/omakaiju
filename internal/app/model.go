@@ -26,7 +26,8 @@ type Model struct {
 	// It lives for the session only and resets on launch.
 	panesStacked bool
 	// leftSort/rightSort hold the per-pane sort cycle:
-	// name -> size↓ -> size↑ -> name. Zero value is SortByName (default).
+	// name -> size↓ -> size↑ -> date↓ -> kind -> name. Zero value is
+	// SortByName (default).
 	leftSort    fs.SortMode
 	rightSort   fs.SortMode
 	leftPath    string
@@ -54,6 +55,19 @@ type Model struct {
 	// leave" heading for the parent of the directory just entered.
 	leftPending  string
 	rightPending string
+	// leftBack/leftForward and rightBack/rightForward are the per-pane
+	// directory history stacks: directories left behind, and directories a
+	// back step can return to. They live for the session only and each is
+	// capped at historyLimit entries, dropping the oldest.
+	leftBack     []string
+	leftForward  []string
+	rightBack    []string
+	rightForward []string
+	// historyDir records what kind of load is in flight for a pane (see the
+	// historyDir* constants). A normal load records the directory it replaces
+	// when its listing commits; a back or forward load moves the stacks
+	// instead, so history navigation never records itself again.
+	historyDir [2]int
 	// loadErr reports a directory-listing failure. It is deliberately
 	// separate from opErr: a pane reload must never erase the outcome of a
 	// file operation, and an operation must not erase a listing error. It
@@ -103,19 +117,51 @@ type Model struct {
 	// read in a command, so the overlay says it is loading instead of
 	// looking empty.
 	trashLoading bool
-	// trashEntries are the home trash entries the overlay lists, newest
-	// first as fs.ListTrashAt returns them.
-	trashEntries []fs.TrashEntry
+	// trashEntries are the rows the overlay lists: the home trash entries
+	// first, then each per-filesystem trash grouped under its root, plus one
+	// error row for a collection that could not be listed.
+	trashEntries []trashRow
 	trashCursor  int
 	// trashRoot is the home trash directory the current listing came from.
 	trashRoot string
+	// trashOtherRoots is how many per-filesystem trashes the listing found,
+	// so the empty confirmation can name the scope it will empty.
+	trashOtherRoots int
 	// trashGen identifies the current listing run. A listing that lands
 	// after the overlay closed or after a newer reload is stale and dropped.
 	trashGen int
-	// trashConfirmEmpty arms the second step of emptying the home trash
-	// from the overlay: the first Shift+E opens the question, the second
-	// confirms it, and Enter/Esc cancels.
+	// trashConfirmEmpty arms the second step of emptying the trashes from
+	// the overlay: the first Shift+E opens the question, the second confirms
+	// it, and Enter/Esc cancels.
 	trashConfirmEmpty bool
+
+	// propertiesActive pins the properties overlay open; it is modal like
+	// the other overlays and closes on esc, enter or q. properties holds the
+	// snapshot gathered when the overlay opened, so the panel keeps showing
+	// what was inspected rather than re-statting on every frame.
+	propertiesActive bool
+	properties       fs.PropertyInfo
+
+	// bookmarksActive pins the bookmarks overlay open; it is modal like the
+	// other overlays. bookmarks holds this session's bookmarks, copied from
+	// config.Bookmarks and changed by the overlay's add and delete keys
+	// without touching the config. homeBookmarkHidden records that the
+	// derived home entry was deleted for this session.
+	bookmarksActive    bool
+	bookmarks          []config.Bookmark
+	bookmarksCursor    int
+	homeBookmarkHidden bool
+
+	// mountsActive pins the mounts overlay open; it is modal like the other
+	// overlays. mounts holds the mount table read when the overlay opened,
+	// mountsConfirm holds a mountpoint armed for unmounting, and mountsGen
+	// drops a listing that lands after the overlay closed or reloaded.
+	mountsActive  bool
+	mountsLoading bool
+	mounts        []fs.Mount
+	mountsCursor  int
+	mountsGen     int
+	mountsConfirm string
 
 	opResult string
 
@@ -216,6 +262,11 @@ type Model struct {
 	// previewRender remembers the last drawn preview so an unchanged one
 	// is not redrawn on every frame.
 	previewRender *previewRenderCache
+	// previewScroll is the first line offset of the text preview on screen.
+	// It is reset to the top when the previewed path or the palette changes,
+	// and clamped to the largest offset that still shows a full page when
+	// the content shrinks or the panel resizes.
+	previewScroll int
 
 	fuzzyActive   bool
 	fuzzyInput    string
@@ -265,9 +316,20 @@ type Model struct {
 	leftFilter  string
 	rightFilter string
 
+	// hideDotfiles hides entries whose names start with "." in both panes.
+	// It starts from config.HideDotfiles and alt+h toggles it for the session;
+	// like the sort mode it is view-only state and allowed while a pane loads.
+	hideDotfiles bool
+
 	mode         inputMode
 	inputBuf     string
 	renameTarget string
+	// chmodTargets are the entries the permissions prompt will change, taken
+	// when the prompt opens so the marked-set rule is settled once.
+	chmodTargets []fs.Entry
+	// symlinkTarget is the path of the entry the Create symlink prompt will
+	// point the new link at; the new link is created beside it.
+	symlinkTarget string
 
 	// crash holds the session's panic history. It is a pointer because Model
 	// is copied by value on every update, and a crash recorded during a
@@ -336,6 +398,23 @@ func WithStartup(tracker *StartupTracker) Option {
 	}
 }
 
+// WithStartDir starts the active pane in dir instead of the working directory.
+// The other pane keeps the working directory so the two can still be compared.
+// An empty dir leaves the default in place. The path is made absolute when it
+// can be, so the pane and the exit-directory output name the same directory
+// whichever way the user spelled the argument.
+func WithStartDir(dir string) Option {
+	return func(m *Model) {
+		if dir == "" {
+			return
+		}
+		if abs, err := filepath.Abs(dir); err == nil {
+			dir = abs
+		}
+		m.setPath(m.activePane, dir)
+	}
+}
+
 func NewModel(cfg config.Config, opts ...Option) Model {
 	// The icons package is a leaf, so the app tells it once at startup
 	// whether to draw the Nerd Font glyphs. The config default is to draw
@@ -359,6 +438,8 @@ func NewModel(cfg config.Config, opts ...Option) Model {
 		rightPath:     cwd,
 		leftCursor:    0,
 		rightCursor:   0,
+		hideDotfiles:  cfg.HideDotfiles,
+		bookmarks:     append([]config.Bookmark(nil), cfg.Bookmarks...),
 		crash:         &crashState{},
 		previewRender: &previewRenderCache{},
 		startedAt:     time.Now(),
@@ -401,6 +482,12 @@ func NewModel(cfg config.Config, opts ...Option) Model {
 	}
 
 	return m
+}
+
+// ActiveDir returns the directory the active pane is showing. It is the path
+// main prints after a normal quit when OMAKAIJU_PRINT_DIR_ON_EXIT asks for it.
+func (m Model) ActiveDir() string {
+	return m.rawPath(m.activePane)
 }
 
 func (m Model) Init() tea.Cmd {
