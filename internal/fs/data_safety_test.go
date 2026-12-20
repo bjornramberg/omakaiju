@@ -490,6 +490,9 @@ func TestReadersRefuseFIFO(t *testing.T) {
 		filepath.Join(dir, "blob.zip"),
 		filepath.Join(dir, "blob.tar"),
 		filepath.Join(dir, "blob.tgz"),
+		filepath.Join(dir, "blob.bz2"),
+		filepath.Join(dir, "blob.txz"),
+		filepath.Join(dir, "blob.rar"),
 	}
 	unknownFIFO := filepath.Join(dir, "unknown")
 	dirFIFO := filepath.Join(dir, "listing")

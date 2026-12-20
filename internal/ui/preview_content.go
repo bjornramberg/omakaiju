@@ -30,6 +30,9 @@ const (
 	KindImage
 	// KindArchive is an archive, shown as an entry listing.
 	KindArchive
+	// KindArchiveNotice is an archive the preview cannot list, shown as a
+	// short notice rather than an error.
+	KindArchiveNotice
 	// KindDirectory is a directory, shown as an item count.
 	KindDirectory
 	// KindMetadata is any other file, shown as size, permissions and time.
@@ -181,6 +184,9 @@ func LoadCtx(ctx context.Context, path string, theme config.Theme) Content {
 	case fs.FileTypeArchive:
 		entries, truncated, err := fs.ListArchive(path)
 		if err != nil {
+			if errors.Is(err, fs.ErrUnsupportedArchive) {
+				return Content{Kind: KindArchiveNotice, Err: err}
+			}
 			return Content{Kind: KindError, Err: err}
 		}
 		if err := ctx.Err(); err != nil {

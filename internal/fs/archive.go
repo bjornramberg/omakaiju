@@ -3,6 +3,7 @@ package fs
 import (
 	"archive/tar"
 	"archive/zip"
+	"compress/bzip2"
 	"compress/gzip"
 	"errors"
 	"fmt"
@@ -12,6 +13,9 @@ import (
 	"sort"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/mikelolasagasti/xz"
+	"github.com/nwaples/rardecode/v2"
 )
 
 // maxArchiveScan caps how many members a listing returns. Both formats are
@@ -29,7 +33,15 @@ const maxArchiveScan = 500
 //
 // It is a variable so that a test can lower it and exercise the same path
 // with a small archive: the behaviour under test is the budget, not its size.
-var maxArchiveDecompress int64 = 64 << 20
+const archiveDecompressMax = 64 << 20
+
+var maxArchiveDecompress int64 = archiveDecompressMax
+
+// archiveDictMax caps the LZMA2 dictionary the xz reader may allocate. It is
+// the same 64 MiB as the decompression budget: the xz library treats this as
+// a hard ceiling, so a hostile header cannot make the listing allocate a
+// dictionary of up to 4 GiB.
+const archiveDictMax uint32 = archiveDecompressMax
 
 // ErrUnsupportedArchive is returned for formats that need third-party readers.
 var ErrUnsupportedArchive = errors.New("unsupported archive format")
@@ -161,6 +173,8 @@ func ListArchive(path string) (entries []ArchiveEntry, truncated bool, err error
 		entries, truncated, err = listZip(path)
 	case ".tar":
 		entries, truncated, err = listTar(path, nil)
+	case ".rar":
+		entries, truncated, err = listRar(path)
 	case ".gz", ".tgz":
 		// A bare .gz is usually a single compressed file, not a tar.
 		gzTar, probeErr := isGzippedTar(path)
@@ -182,6 +196,40 @@ func ListArchive(path string) (entries []ArchiveEntry, truncated bool, err error
 		} else {
 			return nil, false, ErrUnsupportedArchive
 		}
+	case ".bz2", ".tbz2":
+		// As with gzip, a bare .bz2 is usually a single compressed file.
+		bz2Tar, probeErr := isBzippedTar(path)
+		if probeErr != nil {
+			return nil, false, probeErr
+		}
+		if !bz2Tar {
+			return nil, false, ErrUnsupportedArchive
+		}
+		f, openErr := openRegularNonBlocking(path, "archive")
+		if openErr != nil {
+			return nil, false, openErr
+		}
+		defer f.Close()
+		entries, truncated, err = listTar(path, bzip2.NewReader(f))
+	case ".xz", ".txz":
+		// As with gzip, a bare .xz is usually a single compressed file.
+		xzTar, probeErr := isXzTar(path)
+		if probeErr != nil {
+			return nil, false, probeErr
+		}
+		if !xzTar {
+			return nil, false, ErrUnsupportedArchive
+		}
+		f, openErr := openRegularNonBlocking(path, "archive")
+		if openErr != nil {
+			return nil, false, openErr
+		}
+		defer f.Close()
+		xzr, xzErr := xz.NewReader(f, archiveDictMax)
+		if xzErr != nil {
+			return nil, false, xzErr
+		}
+		entries, truncated, err = listTar(path, xzr)
 	default:
 		return nil, false, ErrUnsupportedArchive
 	}
@@ -227,9 +275,55 @@ func listZip(path string) ([]ArchiveEntry, bool, error) {
 	return entries, truncated, nil
 }
 
+// listRar lists a RAR archive by streaming its headers. rardecode.List reads
+// every header before returning, and reading member payloads or asking for a
+// password is not part of a preview listing, so the headers are walked one at
+// a time and the walk stops at the scan cap.
+func listRar(path string) ([]ArchiveEntry, bool, error) {
+	f, err := openRegularNonBlocking(path, "archive")
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+
+	// Next allocates the decompression window from the header even though the
+	// listing never reads member payloads, so cap it at the same 64 MiB as
+	// the other formats instead of rardecode's 4 GiB default.
+	r, err := rardecode.NewReader(f, rardecode.MaxDictionarySize(archiveDecompressMax))
+	if err != nil {
+		return nil, false, err
+	}
+
+	var entries []ArchiveEntry
+	for {
+		hdr, err := r.Next()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return nil, false, err
+		}
+		if hdr.HeaderEncrypted || hdr.Encrypted {
+			// A listing never prompts for a password: an encrypted archive
+			// or member is reported as a plain error for the preview.
+			if hdr.HeaderEncrypted {
+				return nil, false, rardecode.ErrArchiveEncrypted
+			}
+			return nil, false, rardecode.ErrArchivedFileEncrypted
+		}
+		entries = append(entries, newArchiveEntry(hdr.Name, hdr.UnPackedSize, hdr.IsDir))
+		// Like listTar, a stream cannot know whether more headers follow
+		// without reading past the cap, so reaching it reports truncation.
+		if len(entries) >= maxArchiveScan {
+			return entries, true, nil
+		}
+	}
+	return entries, false, nil
+}
+
 // decodeBudget caps how many bytes a reader may consume before it reports
-// errArchiveBudget. It is used on the gzip stream, whose decompressed size is
-// not bounded by the file on disk.
+// errArchiveBudget. It is used on the compressed streams, whose decompressed
+// size is not bounded by the file on disk.
 type decodeBudget struct {
 	r         io.Reader
 	remaining int64
@@ -310,6 +404,14 @@ func listTar(path string, r io.Reader) ([]ArchiveEntry, bool, error) {
 	return entries, false, nil
 }
 
+// tarProbe reports whether the first bytes read from r are a tar header with
+// the ustar magic, the same check the compressed-tar probes use.
+func tarProbe(r io.Reader) bool {
+	magic := make([]byte, 262)
+	n, _ := io.ReadFull(r, magic)
+	return n >= 262 && string(magic[257:262]) == "ustar"
+}
+
 // isGzippedTar reports whether the gzip stream contains a tar header. An
 // error means the path could not be opened as a regular file at all; a
 // readable stream that is not gzip or has no tar header is (false, nil).
@@ -328,9 +430,53 @@ func isGzippedTar(path string) (bool, error) {
 	}
 	defer gz.Close()
 
-	magic := make([]byte, 262)
-	n, _ := io.ReadFull(gz, magic)
-	return n >= 262 && string(magic[257:262]) == "ustar", nil
+	return tarProbe(gz), nil
+}
+
+// isBzippedTar reports whether the bzip2 stream contains a tar header. An
+// error means the path could not be opened as a regular file at all; a
+// readable stream that is not bzip2 or has no tar header is (false, nil).
+func isBzippedTar(path string) (bool, error) {
+	f, err := openRegularNonBlocking(path, "archive")
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+
+	magic := make([]byte, 4)
+	n, _ := io.ReadFull(f, magic)
+	if n < len(magic) || magic[0] != 'B' || magic[1] != 'Z' || magic[2] != 'h' || magic[3] < '1' || magic[3] > '9' {
+		return false, nil
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return false, nil
+	}
+	return tarProbe(bzip2.NewReader(f)), nil
+}
+
+// isXzTar reports whether the xz stream contains a tar header. An error means
+// the path could not be opened as a regular file at all; a readable stream
+// that is not xz or has no tar header is (false, nil).
+func isXzTar(path string) (bool, error) {
+	f, err := openRegularNonBlocking(path, "archive")
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+
+	magic := make([]byte, 6)
+	n, _ := io.ReadFull(f, magic)
+	if n < len(magic) || string(magic) != "\xfd7zXZ\x00" {
+		return false, nil
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return false, nil
+	}
+	xzr, err := xz.NewReader(f, archiveDictMax)
+	if err != nil {
+		return false, nil
+	}
+	return tarProbe(xzr), nil
 }
 
 // FormatSize renders a byte count in compact human units: whole numbers,

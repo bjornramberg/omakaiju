@@ -89,6 +89,21 @@ func TestDetectFileTypeEmptyFileIsText(t *testing.T) {
 	}
 }
 
+// Archive extensions are classified by name, including the shorter spellings
+// for compressed tars, without opening the file.
+func TestDetectFileTypeArchives(t *testing.T) {
+	dir := t.TempDir()
+	for _, ext := range []string{".zip", ".tar", ".tgz", ".gz", ".bz2", ".tbz2", ".xz", ".txz", ".7z", ".rar"} {
+		path := filepath.Join(dir, "sample"+ext)
+		if err := os.WriteFile(path, []byte("payload"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := DetectFileType(path); got != FileTypeArchive {
+			t.Errorf("%s: DetectFileType = %v, want FileTypeArchive", ext, got)
+		}
+	}
+}
+
 // The sniffer must not depend on reading more than the window allows.
 func TestDetectFileTypeShortFile(t *testing.T) {
 	dir := t.TempDir()

@@ -116,6 +116,33 @@ func TestUnreadableFileBecomesErrorPreview(t *testing.T) {
 	}
 }
 
+// An archive format the preview cannot list gets the friendly notice, not a
+// generic error panel. .7z stays out of the listing support on purpose.
+func TestArchivePreviewShowsNoticeForUnsupportedFormat(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "dummy.7z")
+	if err := os.WriteFile(path, []byte("7z\xbc\xaf\x27\x1c payload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	c := Load(path, config.DefaultTheme())
+	if c.Kind != KindArchiveNotice {
+		t.Fatalf("Kind = %v, want KindArchiveNotice (Err = %v)", c.Kind, c.Err)
+	}
+
+	p := NewPreview(80, 16, config.DefaultTheme()).SetPath(path)
+	out := stripANSI(p.RenderContent(c))
+	if !strings.Contains(out, "not supported") {
+		t.Errorf("notice should say the format is not supported:\n%s", out)
+	}
+	if strings.Contains(out, "Error:") {
+		t.Errorf("unsupported archive should show a notice, not an error:\n%s", out)
+	}
+	if !strings.Contains(out, "dummy.7z") {
+		t.Errorf("notice should show the file name:\n%s", out)
+	}
+}
+
 // A FIFO opened as a stream blocks forever waiting for a writer. The preview
 // must refuse it by name before opening it.
 func TestHexDumpRefusesFIFO(t *testing.T) {
