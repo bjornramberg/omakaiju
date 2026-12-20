@@ -57,6 +57,7 @@ by design; see the Debug pane section in [Architecture](architecture.md).
 | `alt+h` | Toggle hidden files (dotfiles) |
 | `Shift+P` | Fuzzy find (type to search, arrows or ctrl+j/k move, enter jumps). `Enter` selects the result; `Esc` exits |
 | `Shift+F` | Filter pane (per-pane, arrows keep the prompt open; supports `ext:`, `kind:`, `size:`, `newer:` and `older:` criteria) |
+| `alt+f` | Search content: recursively search the active pane's directory for files whose contents contain the query (plain case-insensitive substring, no regex; binary files, unreadable files and files over 1 MiB are skipped, up to 500 matches). `Enter` runs the search, `Enter` on a result jumps to the file with the cursor on it, `Esc` cancels a running search or returns to the query |
 | `Shift+G` | Goto path |
 | `Shift+E` | Refresh active pane |
 | `Shift+K` | Key list overlay: search across keys and descriptions, arrow keys to browse, closes with `Esc`/`Shift+K` |
@@ -92,7 +93,16 @@ mount table with each mountpoint, filesystem type and `ro`/`rw` marker:
 arrows (and `pgup`/`pgdown`/`home`/`end`) move, `Enter` jumps the active pane
 to the selected mountpoint, `u` arms and then confirms unmounting it (`Enter`
 or `Esc` cancels the question, and `/` cannot be unmounted), and `Esc`/`q`
-closes the panel.
+closes the panel. The content search overlay (`alt+f`) searches inside files:
+type a query and press `Enter` to search the active pane's current directory
+recursively for the case-insensitive substring (plain text, no regex), skipping
+binary, unreadable and over-1 MiB files. Results replace the query and list
+paths relative to the search root with a stats line; arrows (and `ctrl+j`/`ctrl+k`)
+move, `Enter` jumps the active pane to the file with the cursor on it, `Esc`
+returns to the query (or closes from the query), and `Esc` during a run cancels
+it. This is separate from `Shift+F`, which filters the active pane listing by
+name and metadata, and from `Shift+P`, which fuzzy-finds entry names under the
+active pane.
 
 Directory history is per pane: `alt+left` goes back and `alt+right` goes
 forward, with up to 100 entries in each direction. History lives for the

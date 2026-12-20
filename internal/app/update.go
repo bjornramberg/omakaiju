@@ -467,6 +467,26 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// the listing and the preview reflect what is on disk now.
 		return m, tea.Batch(m.refreshPaneCmd(m.activePane), m.updatePreview())
 
+	case searchContentResultMsg:
+		// A result for a run that was cancelled, closed or superseded is
+		// stale: applying it would put results back over the query input or
+		// replace a newer search's matches.
+		if !m.searchActive || msg.gen != m.searchGen {
+			return m, nil
+		}
+		m.cancelSearch()
+		m.searchRunning = false
+		if msg.err != nil {
+			m.searchHint = "search failed: " + msg.err.Error()
+			return m, nil
+		}
+		m.searchResults = msg.results
+		m.searchCursor = 0
+		m.searchStats = msg.stats
+		m.searchDone = true
+		m.searchHint = ""
+		return m, nil
+
 	case fuzzyTickMsg:
 		// A tick outliving the walk it was animating must not restart the
 		// loop, so the session flags decide whether to continue.
